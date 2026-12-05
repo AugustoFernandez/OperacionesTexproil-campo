@@ -394,7 +394,8 @@ function vistaOperacion(o) {
   let s = '<div class="cabecera"><button data-ir="lista">‹ Operaciones</button><span class="chip etapa">' + esc(ETAPAS[v.Etapa] || v.Etapa) + '</span></div>';
   s += '<section class="tarjeta"><h2>' + esc(v.Pozo) + '</h2><div class="datos">' +
     dato('Cliente', v.Cliente) + dato('Yacimiento', v.Yacimiento) + dato('Equipo', v.Equipo) + dato('Revisión', v.Revision) +
-    dato('Instalación', v.TipoInstalacion) + dato('Despacho desde', p.Origen === 'AlmacenCliente' ? 'Almacén del cliente' + (p.Almacen ? ' (' + p.Almacen + ')' : '') : 'Base Texproil') +
+    dato('Instalación', v.TipoInstalacion) + dato('Despacho desde', p.Mixto ? 'Mixto: base y almacén' + (p.Almacen ? ' ' + p.Almacen : ' del cliente')
+      : p.Origen === 'AlmacenCliente' ? 'Almacén del cliente' + (p.Almacen ? ' (' + p.Almacen + ')' : '') : 'Base Texproil') +
     dato('Despachado por', p.Toolman) + dato('Fecha despacho', fechaVer(p.Fecha)) + '</div>';
   if (o.error) s += '<div class="alerta">No se pudo subir: ' + esc(o.error) + '<div class="botones"><button data-accion="reintentar">Reintentar</button><button data-accion="descartar">Descartar lo mío y bajar lo de la oficina</button></div></div>';
   else if (o.fuera) s += '<div class="alerta">La oficina ya la cerró o la sacó. Lo cargado acá sigue guardado; avisá a la oficina.<div class="botones"><button data-accion="descartar">Sacarla de la tablet</button></div></div>';
@@ -423,7 +424,7 @@ function vistaOperacion(o) {
   s += '<h3>Productos</h3>';
   v.Items.forEach((it, n) => {
     s += '<section class="herr"><div class="herr-tit"><span class="num">' + dos(n + 1) + '</span>' + (it.Cantidad > 1 ? '<b>' + it.Cantidad + ' ×</b> ' : '') + esc(it.Descripcion) + '</div>' +
-      '<div class="herr-sub">N° de producto: ' + (esc(it.NumeroParte) || '—') + '</div>' +
+      '<div class="herr-sub">N° de producto: ' + (esc(it.NumeroParte) || '—') + saleDe(it) + '</div>' +
       '<div class="fila2"><label>N° de serie' + (it.Cantidad > 1 ? ' (separados por coma)' : '') + '<input class="serie" inputmode="text" autocapitalize="characters" data-it="' + it.i + '" data-k="NumeroSerie" value="' + esc(it.NumeroSerie) + '"></label>' +
       '<label>Nota<input data-it="' + it.i + '" data-k="NotaSerie" value="' + esc(it.NotaSerie) + '"></label></div>' +
       '<div class="marcas">' + (fin ? casilla(it.Utiliza, 'data-it="' + it.i + '" data-marca="Utiliza"', 'Utiliza') + casilla(it.Regresa, 'data-it="' + it.i + '" data-marca="Regresa"', 'Regresa')
@@ -435,7 +436,7 @@ function vistaOperacion(o) {
   v.Backup.forEach(b => {
     const nuevo = b.i < 0;
     s += '<section class="herr">' + (nuevo ? '<label>Descripción<input data-bk="' + esc(b.k) + '" data-k="Descripcion" value="' + esc(b.Descripcion) + '"></label>'
-      : '<div class="herr-tit">' + esc(b.Descripcion) + '</div>') +
+      : '<div class="herr-tit">' + esc(b.Descripcion) + saleDe(b) + '</div>') +
       '<div class="fila3"><label>N° de producto<input data-bk="' + esc(b.k) + '" data-k="NumeroProducto" value="' + esc(b.NumeroProducto) + '"' + (nuevo ? '' : ' readonly') + '></label>' +
       '<label>N° de serie<input class="serie" autocapitalize="characters" data-bk="' + esc(b.k) + '" data-k="NumeroSerie" value="' + esc(b.NumeroSerie) + '"></label>' +
       '<label>Nota<input data-bk="' + esc(b.k) + '" data-k="Nota" value="' + esc(b.Nota) + '"></label></div>' +
@@ -452,6 +453,12 @@ function vistaOperacion(o) {
       : '<div class="paso"><button class="primario grande" data-accion="terminar">Terminar: checklist final completo</button></div>';
   }
   return s + pieSubir();
+}
+
+/** Despacho mixto: de dónde sale cada herramienta. */
+function saleDe(x) {
+  if (!x.SaleDe) return '';
+  return ' <span class="chip ' + (x.SaleDe === 'AlmacenCliente' ? 'pend">Sale del almacén' : 'etapa">Sale de la base') + '</span>';
 }
 
 function pieSubir() {
