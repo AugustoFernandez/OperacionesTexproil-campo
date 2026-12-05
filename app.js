@@ -207,6 +207,8 @@ const cantPendientes = () => Object.values(ops).filter(pendiente).length;
 // ------------------------------------------------------------ sincronización
 
 let sincronizando = false;
+let ultimaBajada = 0;   // cuándo se bajó la lista por última vez (para sacar a tiempo lo que la oficina cerró)
+const CADA_BAJADA = 10 * 60 * 1000;
 let sinServidor = false;   // el último intento no llegó al servidor (señal floja aunque el Wi-Fi diga conectado)
 const alias = {};   // clave vieja de un backup nuevo → renglón que le dio el servidor
 const buscarBk = (v, k) => v.Backup.find(x => x.k === k || (alias[k] && x.k === alias[k].k));
@@ -225,6 +227,8 @@ async function subir() {
     } catch (x) {
       if (x.codigo === 'RED') return false;
       if (x.codigo === 'SESION') throw x;
+      // La oficina ya la cerró (o la eliminó): no se puede cambiar más, se saca de la tablet.
+      if (x.codigo === 'CERRADA' || x.codigo === 'NO_EXISTE') { sacarCerradas([id]); continue; }
       o.error = x.message; guardarOps(); continue;
     }
     const nueva = marcar(r.vista);
@@ -254,6 +258,7 @@ async function bajar() {
   const tengo = {};
   Object.keys(ops).forEach(id => { if (ops[id].base) tengo[id] = ops[id].base.Version; });
   const r = await llamar('operacionesCampo', { tengo: tengo });
+  ultimaBajada = Date.now();
   const vigentes = new Set(r.iguales || []);
   (r.operaciones || []).forEach(vista => {
     vigentes.add(vista.Id);
@@ -265,12 +270,20 @@ async function bajar() {
     o.base = nueva;
     o.fuera = false;
   });
-  // Las que ya no están en curso (la oficina las cerró o eliminó): se sacan, salvo que tengan algo sin subir.
-  Object.keys(ops).forEach(id => {
-    if (vigentes.has(id)) return;
-    if (pendiente(ops[id])) ops[id].fuera = true; else delete ops[id];
-  });
+  // Las que ya no están en curso (la oficina las cerró, las canceló o las eliminó): se sacan de la tablet.
+  // Lo pendiente ya se intentó subir antes de bajar; cerrada, el servidor no acepta más cambios.
+  sacarCerradas(Object.keys(ops).filter(id => !vigentes.has(id)));
   guardarOps();
+}
+
+/** Saca de la tablet las operaciones que la oficina ya cerró y avisa cuáles. */
+function sacarCerradas(ids) {
+  if (!ids.length) return;
+  const pozos = ids.map(id => (ops[id] && ops[id].base && ops[id].base.Pozo) || 'una operación');
+  ids.forEach(id => delete ops[id]);
+  if (ids.indexOf(ui.id) >= 0 && ui.vista === 'op') ui.vista = 'lista';
+  guardarOps();
+  avisar('La oficina cerró ' + pozos.join(', ') + ': ya no está en la tablet.');
 }
 
 async function sincronizar(conBajar) {
@@ -297,8 +310,13 @@ function programarSubida() {
 
 window.addEventListener('online', () => sincronizar(true));
 window.addEventListener('offline', pintarEstado);
-document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && navigator.onLine) sincronizar(false); });
-setInterval(() => { if (navigator.onLine && cantPendientes()) sincronizar(false); }, 120000);
+// Al volver a la página y cada 10 minutos (con señal) se baja la lista: lo que la oficina cerró desaparece solo.
+const toca = () => Date.now() - ultimaBajada > CADA_BAJADA;
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && navigator.onLine) sincronizar(toca()); });
+setInterval(() => {
+  if (!navigator.onLine || document.visibilityState !== 'visible') return;
+  if (toca() || cantPendientes()) sincronizar(toca());
+}, 120000);
 
 // ------------------------------------------------------------ pantalla
 
