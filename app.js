@@ -6,7 +6,7 @@
  * Cuando hay señal: sube sólo lo que cambió y el servidor arma los PDF en Drive.
  * La dirección del servidor no está en este código: se carga una vez por tablet (link con #s=… o a mano).
  */
-const VERSION_APP = '1.0';
+const VERSION_APP = '1.1';
 const CAMPOS_ITEM = ['NumeroSerie', 'NotaSerie', 'Pinado', 'Carga', 'Utiliza', 'Regresa'];
 const CAMPOS_BACKUP = ['Descripcion', 'NumeroProducto', 'NumeroSerie', 'Nota', 'Carga', 'Utiliza', 'Regresa'];
 const CAMPOS_FINAL = ['Utiliza', 'Regresa'];
@@ -142,6 +142,11 @@ function diferencias(ref, loc) {
   });
   if (items.length) c.items = items;
   if (backup.length) c.backup = backup;
+  if (loc.CreadaEnCampo) {
+    const dt = {};
+    DATOS_SERVICIO.forEach(k => { if (String(loc[k] || '') !== String(ref[k] || '')) dt[k] = loc[k]; });
+    if (Object.keys(dt).length) c.datos = dt;
+  }
   const prep = {};
   ['Operador', 'Observaciones'].forEach(k => { if (loc.Preparacion[k] !== ref.Preparacion[k]) { prep[k] = loc.Preparacion[k]; inicial = true; } });
   if (Object.keys(prep).length) c.preparacion = prep;
@@ -167,8 +172,11 @@ function diferencias(ref, loc) {
   }
   if (canon(loc.Encuesta) !== canon(ref.Encuesta)) { c.encuesta = clonar(loc.Encuesta); if (firmada(loc.Encuesta)) pdf.push('encuesta'); }
   const hay = Object.keys(c).length > 0;
-  if (hay && inicial) pdf.unshift('inicial');
-  if (hay && (final || (loc.Etapa === 'Cierre' && inicial))) pdf.splice(inicial ? 1 : 0, 0, 'final');
+  // Un servicio sin herramientas no tiene checklist: no se arman esos PDF.
+  if (!esServicio(loc)) {
+    if (hay && inicial) pdf.unshift('inicial');
+    if (hay && (final || (loc.Etapa === 'Cierre' && inicial))) pdf.splice(inicial ? 1 : 0, 0, 'final');
+  }
   return { cambios: c, hay: hay, pdf: pdf };
 }
 
@@ -185,6 +193,7 @@ function aplicar(vista, c) {
     if (!b && d.i < 0) { b = { i: -1, k: d.k || nuevaClave() }; CAMPOS_BACKUP.forEach(k => { b[k] = k === 'Carga' || CAMPOS_FINAL.indexOf(k) >= 0 ? false : ''; }); v.Backup.push(b); }
     if (b) CAMPOS_BACKUP.forEach(k => { if (k in d && (k !== 'Descripcion' || b.i < 0)) b[k] = d[k]; });
   });
+  if (c.datos) DATOS_SERVICIO.forEach(k => { if (k in c.datos) v[k] = c.datos[k]; });
   if (c.preparacion) Object.assign(v.Preparacion, c.preparacion);
   if (c.checklistFinal) Object.assign(v.ChecklistFinal, c.checklistFinal);
   if (c.etapa) { v.Etapa = c.etapa; v.FechaEtapa = c.fecha; if (c.inicio) v.FechaInicio = c.inicio; }
@@ -201,7 +210,7 @@ function aplicar(vista, c) {
   return v;
 }
 
-const pendiente = o => !!o && (diferencias(o.base, o.loc).hay || !!(o.pdfFallidos && o.pdfFallidos.length));
+const pendiente = o => !!o && (!!o.nueva || diferencias(o.base, o.loc).hay || !!(o.pdfFallidos && o.pdfFallidos.length));
 const cantPendientes = () => Object.values(ops).filter(pendiente).length;
 
 // ------------------------------------------------------------ sincronización
@@ -218,6 +227,19 @@ async function subir() {
   for (const id of Object.keys(ops)) {
     const o = ops[id];
     if (!pendiente(o) || o.error) continue;
+    if (o.nueva) {
+      // Operación de servicio creada en la tablet: primero se crea en el servidor (con el Id que le puso la tablet).
+      try {
+        const d = {}; DATOS_SERVICIO.forEach(k => { d[k] = o.loc[k]; });
+        const r = await llamar('crearOperacionCampo', { id: id, datos: d });
+        o.base = marcar(r.vista); o.nueva = false; guardarOps();
+      } catch (x) {
+        if (x.codigo === 'RED') return false;
+        if (x.codigo === 'SESION') throw x;
+        o.error = x.message; guardarOps(); continue;
+      }
+      if (!pendiente(o)) continue;
+    }
     const enviado = clonar(o.loc);
     const dif = diferencias(o.base, enviado);
     let r;
@@ -256,7 +278,7 @@ async function subir() {
 /** Baja las operaciones en curso; lo que el operador tiene sin subir se mantiene encima. */
 async function bajar() {
   const tengo = {};
-  Object.keys(ops).forEach(id => { if (ops[id].base) tengo[id] = ops[id].base.Version; });
+  Object.keys(ops).forEach(id => { if (ops[id].base && !ops[id].nueva) tengo[id] = ops[id].base.Version; });
   const r = await llamar('operacionesCampo', { tengo: tengo });
   ultimaBajada = Date.now();
   const vigentes = new Set(r.iguales || []);
@@ -272,8 +294,16 @@ async function bajar() {
   });
   // Las que ya no están en curso (la oficina las cerró, las canceló o las eliminó): se sacan de la tablet.
   // Lo pendiente ya se intentó subir antes de bajar; cerrada, el servidor no acepta más cambios.
-  sacarCerradas(Object.keys(ops).filter(id => !vigentes.has(id)));
+  sacarCerradas(Object.keys(ops).filter(id => !vigentes.has(id) && !ops[id].nueva));
   guardarOps();
+  // Clientes de la oficina, para sugerir al crear una operación de servicio (una vez por día).
+  if (Date.now() - almacen.leer('clientesEl', 0) > 864e5) {
+    try {
+      const l = await llamar('listas', {});
+      almacen.escribir('clientes', (l.elementos || []).filter(e => e.Lista === 'Clientes').map(e => String(e.Valor || '')));
+      almacen.escribir('clientesEl', Date.now());
+    } catch (x) { /* sin listas: se sugieren los de las operaciones de la tablet */ }
+  }
 }
 
 /** Saca de la tablet las operaciones que la oficina ya cerró y avisa cuáles. */
@@ -351,6 +381,7 @@ function pintar() {
   if (!cfg.url || ui.vista === 'config') app.innerHTML = vistaConfig();
   else if (!ses) app.innerHTML = vistaIngreso();
   else if (ui.vista === 'op' && ops[ui.id]) app.innerHTML = vistaOperacion(ops[ui.id]);
+  else if (ui.vista === 'nueva') app.innerHTML = vistaNueva();
   else { ui.vista = 'lista'; app.innerHTML = vistaLista(); }
   if (ui.vista === 'op') window.scrollTo(0, y);
 }
@@ -383,6 +414,7 @@ function vistaLista() {
   let s = '<div class="cabecera"><h2>Operaciones en curso</h2><button class="primario" data-accion="actualizar"' + (sincronizando ? ' disabled' : '') + '>⟳ Actualizar</button></div>';
   s += '<input class="buscar" id="filtro" placeholder="Buscar pozo, cliente, equipo…" value="' + esc(ui.filtro) + '">';
   if (!Object.keys(ops).length) s += '<p class="vacio">No hay operaciones en la tablet. Con señal, tocá <b>Actualizar</b> para bajar las que están en preparación o en operación.</p>';
+  s += '<button class="grande" data-ir="nueva">＋ Nueva operación de servicio (sin programa)</button>';
   lista.forEach(v => {
     const o = ops[v.Id];
     const pend = pendiente(o);
@@ -391,7 +423,7 @@ function vistaLista() {
     const faltan = v.Items.filter(i => !String(i.NumeroSerie).trim()).length;
     s += '<button class="op" data-abrir="' + esc(v.Id) + '"><div class="op-pozo">' + esc(v.Pozo) + (mio(v) ? ' <span class="chip">mía</span>' : '') + '</div>' +
       '<div class="op-datos">' + esc([v.Cliente, v.Yacimiento, v.Equipo].filter(Boolean).join(' · ')) + '</div>' +
-      '<div class="op-datos">' + esc(v.TipoInstalacion) + ' · rev. ' + esc(v.Revision) + (v.Preparacion.Fecha ? ' · despacho ' + fechaVer(v.Preparacion.Fecha) : '') + '</div>' +
+      '<div class="op-datos">' + esc(v.TipoInstalacion) + (v.CreadaEnCampo ? ' · creada en la tablet' : ' · rev. ' + esc(v.Revision) + (v.Preparacion.Fecha ? ' · despacho ' + fechaVer(v.Preparacion.Fecha) : '')) + '</div>' +
       '<div class="op-pie"><span class="chip etapa">' + esc(ETAPAS[v.Etapa] || v.Etapa) + '</span>' + marca +
       (faltan ? '<span class="chip">' + faltan + ' sin N° de serie</span>' : '') +
       (inicioCompleto(miInicio(v)) ? '<span class="chip ok">Inicio ✓</span>' : '') +
@@ -410,7 +442,9 @@ function vistaOperacion(o) {
   const fin = ui.pestana === 'final';
   const p = v.Preparacion, cf = v.ChecklistFinal;
   let s = '<div class="cabecera"><button data-ir="lista">‹ Operaciones</button><span class="chip etapa">' + esc(ETAPAS[v.Etapa] || v.Etapa) + '</span></div>';
-  s += '<section class="tarjeta"><h2>' + esc(v.Pozo) + '</h2><div class="datos">' +
+  if (v.CreadaEnCampo) s += '<section class="tarjeta"><h2>' + esc(v.Pozo || 'Pozo sin nombre') + '</h2><p class="ayuda">Operación de servicio creada en la tablet' +
+    (o.nueva ? ' (todavía no llegó a la oficina: sube sola con señal)' : '') + '. Los datos se pueden corregir mientras siga en curso.</p>' + camposServicio(v);
+  else s += '<section class="tarjeta"><h2>' + esc(v.Pozo) + '</h2><div class="datos">' +
     dato('Cliente', v.Cliente) + dato('Yacimiento', v.Yacimiento) + dato('Equipo', v.Equipo) + dato('Revisión', v.Revision) +
     dato('Instalación', v.TipoInstalacion) + dato('Despacho desde', p.Mixto ? 'Mixto: base y almacén' + (p.Almacen ? ' ' + p.Almacen : ' del cliente')
       : p.Origen === 'AlmacenCliente' ? 'Almacén del cliente' + (p.Almacen ? ' (' + p.Almacen + ')' : '') : 'Base Texproil') +
@@ -423,8 +457,13 @@ function vistaOperacion(o) {
 
   const pestInicio = 'Inicio' + (inicioCompleto(miInicio(v)) ? ' ✓' : '');
   const pest = (k, t) => '<button class="' + (ui.pestana === k ? 'activa' : '') + '" data-pestana="' + k + '">' + t + '</button>';
-  s += '<div class="pestanas">' + pest('inicio', pestInicio) + pest('inicial', 'Checklist inicial') + pest('parte', 'Parte') + pest('final', 'Checklist final') + pest('encuesta', 'Encuesta') + '</div>';
+  // Servicio sin herramientas: no hay checklist; "Terminar" cierra la parte de campo.
+  const servicio = esServicio(v);
+  if (servicio && ui.pestana === 'inicial') ui.pestana = 'parte';
+  s += '<div class="pestanas">' + pest('inicio', pestInicio) + (servicio ? '' : pest('inicial', 'Checklist inicial')) + pest('parte', 'Parte') +
+    (servicio ? '' : pest('final', 'Checklist final')) + pest('encuesta', 'Encuesta') + (servicio ? pest('final', 'Terminar') : '') + '</div>';
   if (ui.pestana === 'inicio') return s + vistaInicio(o) + pieSubir();
+  if (servicio && ui.pestana === 'final') return s + vistaTerminarServicio(v) + pieSubir();
   if (ui.pestana === 'parte') return s + vistaParte(o) + pieSubir();
   if (ui.pestana === 'encuesta') return s + vistaEncuesta(o) + pieSubir();
 
@@ -471,6 +510,44 @@ function vistaOperacion(o) {
       : '<div class="paso"><button class="primario grande" data-accion="terminar">Terminar: checklist final completo</button></div>';
   }
   return s + pieSubir();
+}
+
+// ------------------------------------------------------------ operación de servicio creada en la tablet
+
+const DATOS_SERVICIO = ['Pozo', 'Cliente', 'Yacimiento', 'Equipo', 'TipoInstalacion'];
+/** Servicio sin herramientas (creado en la tablet): sin checklist inicial ni final. */
+const esServicio = v => !!v.CreadaEnCampo && !v.Items.length && !v.Backup.length;
+const sugerencias = (id, valores) => '<datalist id="' + id + '">' + Array.from(new Set(valores.map(x => String(x || '').trim()).filter(Boolean))).sort()
+  .map(x => '<option value="' + esc(x) + '">').join('') + '</datalist>';
+
+/** Pozo, cliente, yacimiento, equipo y tipo de servicio (al crear y para corregir después). */
+function camposServicio(v, nueva) {
+  const todos = Object.values(ops).map(o => o.loc);
+  const at = k => nueva ? 'id="nv' + k + '"' : 'data-dt="' + k + '"';
+  return '<div class="fila2"><label>Pozo *<input ' + at('Pozo') + ' autocapitalize="characters" value="' + esc(v.Pozo) + '" placeholder="LTE.s-1720"></label>' +
+    '<label>Cliente *<input ' + at('Cliente') + ' list="lsCliente" value="' + esc(v.Cliente) + '"></label></div>' +
+    '<div class="fila3"><label>Yacimiento<input ' + at('Yacimiento') + ' list="lsYac" value="' + esc(v.Yacimiento) + '"></label>' +
+    '<label>Equipo<input ' + at('Equipo') + ' list="lsEquipo" value="' + esc(v.Equipo) + '"></label>' +
+    '<label>Tipo de servicio<input ' + at('TipoInstalacion') + ' list="lsTipo" value="' + esc(v.TipoInstalacion) + '" placeholder="Servicio"></label></div>' +
+    sugerencias('lsCliente', almacen.leer('clientes', []).concat(todos.map(x => x.Cliente))) + sugerencias('lsYac', todos.map(x => x.Yacimiento)) +
+    sugerencias('lsEquipo', todos.map(x => x.Equipo)) +
+    sugerencias('lsTipo', ['Servicio', 'Librado', 'Pesca', 'Prueba de hermeticidad', 'Asistencia en pozo'].concat(todos.map(x => x.TipoInstalacion)));
+}
+
+function vistaNueva() {
+  return '<div class="cabecera"><button data-ir="lista">‹ Operaciones</button></div>' +
+    '<section class="tarjeta"><h2>Nueva operación de servicio</h2>' +
+    '<p class="ayuda">Para un servicio sin programa ni herramientas: se hace el inicio, el parte y la encuesta como en cualquier operación, ' +
+    'y la oficina la cierra en la PC. Se puede crear sin señal: sube sola cuando vuelve.</p>' +
+    camposServicio({ Pozo: '', Cliente: '', Yacimiento: '', Equipo: '', TipoInstalacion: '' }, true) +
+    '<div class="botones"><button class="primario grande" data-accion="crearServicio">Crear y empezar</button></div></section>';
+}
+
+function vistaTerminarServicio(v) {
+  if (v.Etapa === 'Cierre') return '<div class="paso ok">Servicio terminado. La oficina lo cierra en la PC. Si corregís algo (parte o encuesta) se vuelve a subir.</div>';
+  return '<section class="tarjeta"><p>Cuando el servicio terminó y el parte está firmado, tocá <b>Terminar</b>: pasa a Cierre y la oficina lo cierra en la PC.</p>' +
+    '<label>Observaciones<textarea rows="3" data-cf="Observaciones">' + esc(v.ChecklistFinal.Observaciones) + '</textarea></label>' +
+    '<div class="botones"><button class="primario grande" data-accion="terminar">Terminar el servicio</button></div></section>';
 }
 
 /** Despacho mixto: de dónde sale cada herramienta. */
@@ -711,6 +788,7 @@ document.addEventListener('input', e => {
   else if (d.io) cambio(v => { const e = tomarMiInicio(v); e[d.io] = d.io === 'Fecha' ? (el.value || null) : el.value; if (d.io !== 'Operador' && d.io !== 'Fecha') completarInicio(e); });
   else if (d.en) cambio(v => { v.Encuesta[d.en] = d.en === 'Fecha' ? (el.value || null) : el.value; });
   else if (d.p) cambio(v => { v.Preparacion[d.p] = el.value; });
+  else if (d.dt) cambio(v => { v[d.dt] = el.value; });
   else if (d.cf) cambio(v => { v.ChecklistFinal[d.cf] = el.value; });
 });
 
@@ -839,12 +917,31 @@ const acciones = {
     if (!navigator.onLine) { avisar('Sin señal: queda guardado en la tablet y se sube solo cuando haya señal.'); return; }
     await sincronizar(true);
   },
+  crearServicio() {
+    const val = k => $('#nv' + k).value.trim();
+    const d = {}; DATOS_SERVICIO.forEach(k => { d[k] = val(k); });
+    if (!d.Pozo) { avisar('Falta el nombre del pozo.', true); $('#nvPozo').focus(); return; }
+    if (!d.Cliente) { avisar('Falta el cliente.', true); $('#nvCliente').focus(); return; }
+    if (!d.TipoInstalacion) d.TipoInstalacion = 'Servicio';
+    const id = (crypto.randomUUID ? crypto.randomUUID() : Array.from(crypto.getRandomValues(new Uint8Array(16))).map(b => b.toString(16).padStart(2, '0')).join('')).replace(/-/g, '');
+    const vista = normalizar(Object.assign({ Id: id, Version: 0, Revision: '00', Etapa: 'EnOperacion', FechaDiseno: hoy(), CreadaEnCampo: true,
+      Preparacion: { Origen: 'BaseTexproil', Mixto: false, Almacen: '', Toolman: '', ControladoPor: '', Operador: ses.nombre, Fecha: hoy(), Observaciones: '' },
+      ChecklistFinal: { Fecha: '', Operador: '', ControladoPor: '', Observaciones: '' }, Cierre: { Inicio: hoy(), Fin: '' } }, d));
+    // La base es la misma operación vacía: lo que se cargue después sube como cualquier cambio, una vez creada en el servidor.
+    ops[id] = { base: vista, loc: clonar(vista), nueva: true };
+    guardarOps();
+    ui.vista = 'op'; ui.id = id; ui.hoja = null; ui.pestana = 'inicio';
+    pintar(); window.scrollTo(0, 0);
+    avisar('Operación creada en la tablet.');
+    programarSubida();
+  },
   empezar() {
     cambio(v => { v.Etapa = 'EnOperacion'; v.FechaEtapa = v.FechaInicio = hoy(); if (!v.Preparacion.Operador) v.Preparacion.Operador = ses.nombre; });
     pintar(); avisar('Operación empezada.');
   },
   terminar() {
     const v = opActual().loc;
+    if (esServicio(v) && !v.Partes.some(firmada) && !confirm('El parte todavía no está firmado. ¿Terminar igual?')) return;
     const sinMarcar = v.Items.filter(i => !i.Utiliza && !i.Regresa).length + v.Backup.filter(b => String(b.Descripcion).trim() && !b.Utiliza && !b.Regresa).length;
     if (sinMarcar) { avisar('Faltan ' + sinMarcar + ' herramienta(s) por marcar como Utiliza o Regresa (los backup que no se usaron: Regresa).', true); return; }
     const sinSerie = v.Items.filter(i => i.Utiliza && !String(i.NumeroSerie).trim()).length;
