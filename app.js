@@ -7,7 +7,7 @@
  * La dirección del servidor no está en este código: se carga una vez por tablet (link con #s=… o a mano).
  */
 const VERSION_APP = '1.0';
-const CAMPOS_ITEM = ['NumeroSerie', 'NotaSerie', 'Carga', 'Utiliza', 'Regresa'];
+const CAMPOS_ITEM = ['NumeroSerie', 'NotaSerie', 'Pinado', 'Carga', 'Utiliza', 'Regresa'];
 const CAMPOS_BACKUP = ['Descripcion', 'NumeroProducto', 'NumeroSerie', 'Nota', 'Carga', 'Utiliza', 'Regresa'];
 const CAMPOS_FINAL = ['Utiliza', 'Regresa'];
 const ETAPAS = { Preparacion: 'Preparación', EnOperacion: 'En operación', Cierre: 'Cierre', Cerrada: 'Cerrada', Cancelada: 'Cancelada', Diseno: 'Diseño' };
@@ -35,7 +35,8 @@ const almacen = {
 
 let cfg = almacen.leer('cfg', {});            // { url }
 let ses = almacen.leer('sesion', null);       // { token, usuario, nombre, rol }
-let ops = almacen.leer('ops', {});            // id → { base, loc, error, fuera, subido, pdfs }
+let ops = almacen.leer('ops', {});            // id → { base, loc, error, fuera, subido, pdfs, pdfFallidos }
+Object.values(ops).forEach(o => { if (o.base) normalizar(o.base); if (o.loc) normalizar(o.loc); });
 const guardarOps = () => almacen.escribir('ops', ops);
 const ui = { vista: 'lista', id: null, pestana: 'inicial', busy: false, filtro: '' };
 let ultimaConexion = almacen.leer('ultimaConexion', 0);
@@ -74,21 +75,43 @@ async function llamar(accion, datos) {
 function marcar(vista) {
   const v = clonar(vista);
   v.Backup = (v.Backup || []).map(b => Object.assign(b, { k: 'b' + b.i }));
+  return normalizar(v);
+}
+
+/** Completa lo que falta (operaciones bajadas con una versión anterior del servidor, sin parte ni encuesta). */
+function normalizar(v) {
   v.Items = v.Items || [];
+  v.Items.forEach(i => { if (i.Pinado === undefined) i.Pinado = ''; });
+  v.Backup = v.Backup || [];
+  v.Partes = v.Partes || [];
+  v.Encuesta = v.Encuesta || {};
   return v;
 }
+
+/** JSON con las claves ordenadas: para comparar sin que importe el orden. */
+function canon(o) {
+  if (Array.isArray(o)) return '[' + o.map(canon).join(',') + ']';
+  if (o && typeof o === 'object') return '{' + Object.keys(o).sort().map(k => JSON.stringify(k) + ':' + canon(o[k])).join(',') + '}';
+  return JSON.stringify(o === undefined ? null : o);
+}
+const firmada = d => !!(d && (d.FirmaOperador || d.FirmaCliente));
 
 /** Qué cambió de `ref` a `loc`, en el formato que espera guardarCampo, y qué PDF hay que rehacer. */
 function diferencias(ref, loc) {
   const c = {};
-  let inicial = false, final = false;
+  let inicial = false, final = false, tocaPartes = false;
   const items = [];
   loc.Items.forEach(it => {
     const r = ref.Items.find(x => x.i === it.i);
     if (!r) return;
     const d = { i: it.i, Descripcion: r.Descripcion };
     let algo = false;
-    CAMPOS_ITEM.forEach(k => { if (it[k] !== r[k]) { d[k] = it[k]; algo = true; if (CAMPOS_FINAL.indexOf(k) >= 0) final = true; else inicial = true; } });
+    CAMPOS_ITEM.forEach(k => {
+      if (it[k] === r[k]) return;
+      d[k] = it[k]; algo = true;
+      if (CAMPOS_FINAL.indexOf(k) >= 0) final = true; else if (k === 'Pinado') tocaPartes = true; else inicial = true;
+      if (k === 'NumeroSerie' || k === 'NotaSerie') tocaPartes = true;   // el parte lista las herramientas con su serie
+    });
     if (algo) items.push(d);
   });
   const backup = [];
@@ -123,10 +146,16 @@ function diferencias(ref, loc) {
     if (loc.FechaInicio) c.inicio = loc.FechaInicio;
     if (loc.Etapa === 'Cierre') final = true;
   }
-  const hay = Object.keys(c).length > 0;
+  // Parte (cada hoja entera) y encuesta: el PDF se arma cuando están firmados (y se rehace si se corrigen después).
   const pdf = [];
-  if (hay && inicial) pdf.push('inicial');
-  if (hay && (final || (loc.Etapa === 'Cierre' && inicial))) pdf.push('final');
+  const partes = loc.Partes.filter(p => { const r = ref.Partes.find(x => x.Hoja === p.Hoja); return !r || canon(r) !== canon(p); });
+  if (partes.length) c.partes = clonar(partes);
+  partes.forEach(p => { if (firmada(p)) pdf.push('parte:' + p.Hoja); });
+  if (tocaPartes) loc.Partes.forEach(p => { if (firmada(p) && pdf.indexOf('parte:' + p.Hoja) < 0) pdf.push('parte:' + p.Hoja); });
+  if (canon(loc.Encuesta) !== canon(ref.Encuesta)) { c.encuesta = clonar(loc.Encuesta); if (firmada(loc.Encuesta)) pdf.push('encuesta'); }
+  const hay = Object.keys(c).length > 0;
+  if (hay && inicial) pdf.unshift('inicial');
+  if (hay && (final || (loc.Etapa === 'Cierre' && inicial))) pdf.splice(inicial ? 1 : 0, 0, 'final');
   return { cambios: c, hay: hay, pdf: pdf };
 }
 
@@ -146,10 +175,16 @@ function aplicar(vista, c) {
   if (c.preparacion) Object.assign(v.Preparacion, c.preparacion);
   if (c.checklistFinal) Object.assign(v.ChecklistFinal, c.checklistFinal);
   if (c.etapa) { v.Etapa = c.etapa; v.FechaEtapa = c.fecha; if (c.inicio) v.FechaInicio = c.inicio; }
+  (c.partes || []).forEach(p => {
+    const n = v.Partes.findIndex(x => x.Hoja === p.Hoja);
+    if (n >= 0) v.Partes[n] = clonar(p); else v.Partes.push(clonar(p));
+  });
+  v.Partes.sort((a, b) => a.Hoja - b.Hoja);
+  if (c.encuesta) v.Encuesta = clonar(c.encuesta);
   return v;
 }
 
-const pendiente = o => !!o && diferencias(o.base, o.loc).hay;
+const pendiente = o => !!o && (diferencias(o.base, o.loc).hay || !!(o.pdfFallidos && o.pdfFallidos.length));
 const cantPendientes = () => Object.values(ops).filter(pendiente).length;
 
 // ------------------------------------------------------------ sincronización
@@ -168,7 +203,8 @@ async function subir() {
     const dif = diferencias(o.base, enviado);
     let r;
     try {
-      r = await llamar('guardarCampo', { id: id, cambios: dif.cambios, pdf: dif.pdf });
+      const pdf = dif.pdf.concat((o.pdfFallidos || []).filter(d => dif.pdf.indexOf(d) < 0));
+      r = await llamar('guardarCampo', { id: id, cambios: dif.cambios, pdf: pdf });
     } catch (x) {
       if (x.codigo === 'RED') return false;
       if (x.codigo === 'SESION') throw x;
@@ -189,6 +225,8 @@ async function subir() {
     o.subido = Date.now();
     o.noAplicados = r.noAplicados || [];
     o.pdfs = (r.pdfs || []).filter(p => p.nombre).map(p => p.nombre);
+    // Si Google no pudo armar algún PDF, se vuelve a pedir en la próxima subida.
+    o.pdfFallidos = (r.pdfs || []).filter(p => p.error && p.doc).map(p => String(p.doc));
     guardarOps();
   }
   return true;
@@ -320,7 +358,9 @@ function vistaLista() {
       '<div class="op-datos">' + esc([v.Cliente, v.Yacimiento, v.Equipo].filter(Boolean).join(' · ')) + '</div>' +
       '<div class="op-datos">' + esc(v.TipoInstalacion) + ' · rev. ' + esc(v.Revision) + (v.Preparacion.Fecha ? ' · despacho ' + fechaVer(v.Preparacion.Fecha) : '') + '</div>' +
       '<div class="op-pie"><span class="chip etapa">' + esc(ETAPAS[v.Etapa] || v.Etapa) + '</span>' + marca +
-      (faltan ? '<span class="chip">' + faltan + ' sin N° de serie</span>' : '') + '</div></button>';
+      (faltan ? '<span class="chip">' + faltan + ' sin N° de serie</span>' : '') +
+      (v.Partes.length ? '<span class="chip">Parte: ' + v.Partes.length + (v.Partes.length > 1 ? ' hojas' : ' hoja') + '</span>' : '') +
+      (firmada(v.Encuesta) ? '<span class="chip ok">Encuesta firmada</span>' : '') + '</div></button>';
   });
   return s;
 }
@@ -344,7 +384,10 @@ function vistaOperacion(o) {
   if (o.subido && !pendiente(o)) s += '<div class="ok-sub">Subido a las ' + horaVer(o.subido) + (o.pdfs && o.pdfs.length ? ' · PDF en Drive: ' + esc(o.pdfs.join(', ')) : '') + '</div>';
   s += '</section>';
 
-  s += '<div class="pestanas"><button class="' + (fin ? '' : 'activa') + '" data-pestana="inicial">Checklist inicial</button><button class="' + (fin ? 'activa' : '') + '" data-pestana="final">Checklist final</button></div>';
+  const pest = (k, t) => '<button class="' + (ui.pestana === k ? 'activa' : '') + '" data-pestana="' + k + '">' + t + '</button>';
+  s += '<div class="pestanas">' + pest('inicial', 'Checklist inicial') + pest('parte', 'Parte') + pest('final', 'Checklist final') + pest('encuesta', 'Encuesta') + '</div>';
+  if (ui.pestana === 'parte') return s + vistaParte(o) + pieSubir();
+  if (ui.pestana === 'encuesta') return s + vistaEncuesta(o) + pieSubir();
 
   if (!fin) {
     if (v.Etapa === 'Preparacion') s += '<div class="paso">Al recibir las herramientas, revisá y cargá los N° de serie. <button class="primario" data-accion="empezar">Empezar la operación</button></div>';
@@ -388,8 +431,146 @@ function vistaOperacion(o) {
     s += v.Etapa === 'Cierre' ? '<div class="paso ok">Checklist final terminado. Si corregís algo se vuelve a subir.</div>'
       : '<div class="paso"><button class="primario grande" data-accion="terminar">Terminar: checklist final completo</button></div>';
   }
-  s += '<div class="botones pie"><button class="primario" data-accion="subirAhora"' + (sincronizando ? ' disabled' : '') + '>Subir ahora</button></div>';
+  return s + pieSubir();
+}
+
+function pieSubir() {
+  return '<div class="botones pie"><button class="primario" data-accion="subirAhora"' + (sincronizando ? ' disabled' : '') + '>Subir ahora</button></div>';
+}
+
+// ------------------------------------------------------------ parte operativo (PEO-001-F5)
+
+const TIPOS_PRUEBA = ['Prueba de casing', 'Directa acero', 'Directa ERFV', 'EC acero', 'EC ERFV', 'Anular'];
+const ahoraHora = () => { const d = new Date(); return dos(d.getHours()) + ':' + dos(d.getMinutes()); };
+const numVal = v => (v === null || v === undefined ? '' : String(v));
+
+function hojaActual(v) {
+  if (!v.Partes.length) return null;
+  let p = v.Partes.find(x => x.Hoja === ui.hoja);
+  if (!p) { p = v.Partes[v.Partes.length - 1]; ui.hoja = p.Hoja; }
+  return p;
+}
+
+function cajaFirma(destino, firma, etiqueta, nombre) {
+  return '<div class="firma"><div class="et">' + esc(etiqueta) + (nombre ? ': <b>' + esc(nombre) + '</b>' : '') + '</div>' +
+    (firma ? '<img src="' + esc(firma) + '" alt="firma"><div class="botones"><button data-firma="' + destino + '">Volver a firmar</button><button class="quitar" data-quitarfirma="' + destino + '">Quitar firma</button></div>'
+      : '<button class="firmar" data-firma="' + destino + '">✍ Tocar para firmar</button>') + '</div>';
+}
+
+function vistaParte(o) {
+  const v = o.loc;
+  const p = hojaActual(v);
+  if (!p) return '<section class="tarjeta"><p>Todavía no hay parte operativo para esta operación.</p><button class="primario grande" data-accion="nuevaHoja">Empezar el parte (hoja 1)</button></section>';
+  let s = '<div class="hojas">' + v.Partes.map(x => '<button class="' + (x.Hoja === p.Hoja ? 'activa' : '') + '" data-hoja="' + x.Hoja + '">Hoja ' + x.Hoja + (firmada(x) ? ' ✓' : '') + '</button>').join('') +
+    '<button data-accion="nuevaHoja">+ Nueva hoja</button></div>';
+  s += '<section class="tarjeta"><div class="fila3"><label>Certificado N°<input data-pt="Certificado" value="' + esc(p.Certificado) + '"></label>' +
+    '<label>Nivel (m)<input type="number" inputmode="decimal" step="any" data-pt="NivelM" data-num="1" value="' + esc(numVal(p.NivelM)) + '"></label>' +
+    '<label>Empaquetado en BDP<input data-pt="EmpaquetadoBdp" value="' + esc(p.EmpaquetadoBdp) + '" placeholder="ej. 11.000 lbs peso"></label></div></section>';
+
+  s += '<h3>Pruebas hidráulicas</h3>';
+  p.Pruebas.forEach((x, n) => {
+    s += '<section class="herr"><div class="fila3"><label>Prueba<input list="tiposPrueba" data-pr="' + n + '" data-k="Tipo" value="' + esc(x.Tipo) + '"></label>' +
+      '<label>PSI<input type="number" inputmode="decimal" step="any" data-pr="' + n + '" data-k="Psi" data-num="1" value="' + esc(numVal(x.Psi)) + '"></label>' +
+      '<label>Minutos<input type="number" inputmode="numeric" step="1" data-pr="' + n + '" data-k="Minutos" data-num="1" value="' + esc(numVal(x.Minutos)) + '"></label></div>' +
+      (/casing/i.test(x.Tipo) || x.DesdeM !== null || x.HastaM !== null ? '<div class="fila2"><label>Desde (m)<input type="number" inputmode="decimal" step="any" data-pr="' + n + '" data-k="DesdeM" data-num="1" value="' + esc(numVal(x.DesdeM)) + '"></label>' +
+        '<label>Hasta (m)<input type="number" inputmode="decimal" step="any" data-pr="' + n + '" data-k="HastaM" data-num="1" value="' + esc(numVal(x.HastaM)) + '"></label></div>' : '') +
+      '<div class="marcas">' + casilla(x.Resultado === 'Positiva', 'data-pr="' + n + '" data-res="Positiva"', 'Positiva') + casilla(x.Resultado === 'Negativa', 'data-pr="' + n + '" data-res="Negativa"', 'Negativa') +
+      '<button class="quitar" data-quitarpr="' + n + '">Quitar</button></div></section>';
+  });
+  s += '<datalist id="tiposPrueba">' + TIPOS_PRUEBA.map(t => '<option value="' + esc(t) + '">').join('') + '</datalist>';
+  s += '<button data-accion="agregarPrueba">+ Agregar prueba</button>';
+
+  s += '<h3>Herramientas y pinado</h3><section class="tarjeta">';
+  v.Items.forEach(it => {
+    s += '<div class="hta"><div><b>' + esc(it.Descripcion) + '</b><div class="herr-sub" style="margin-left:0">N° de serie: ' + (esc(it.NumeroSerie) || '—') + (it.NotaSerie ? ' (' + esc(it.NotaSerie) + ')' : '') + '</div></div>' +
+      '<label>Pinado con<input data-it="' + it.i + '" data-k="Pinado" value="' + esc(it.Pinado) + '" placeholder="ej. 4712 (psi), N/A"></label></div>';
+  });
+  if (!v.Items.length) s += '<p class="ayuda">La sarta no tiene herramientas de Texproil.</p>';
+  s += '<p class="ayuda">El pinado es el mismo en todas las hojas. Los N° de serie se cargan en el checklist.</p></section>';
+
+  s += '<h3>Parte operativo</h3>';
+  let ultima = '';
+  p.Renglones.forEach((r, n) => {
+    const nuevoDia = r.Fecha && r.Fecha !== ultima; ultima = r.Fecha || ultima;
+    s += '<section class="renglon' + (nuevoDia && n ? ' dia' : '') + '"><div class="fila-rg"><input type="date" data-rg="' + n + '" data-k="Fecha" value="' + esc(r.Fecha || '') + '">' +
+      '<input type="time" data-rg="' + n + '" data-k="Hora" value="' + esc(r.Hora) + '">' +
+      '<button class="quitar" data-quitarrg="' + n + '">Quitar</button></div>' +
+      '<textarea rows="2" data-rg="' + n + '" data-k="Descripcion" placeholder="Qué se hizo…">' + esc(r.Descripcion) + '</textarea></section>';
+  });
+  s += '<button class="primario" data-accion="agregarRenglon">+ Renglón (fecha y hora de ahora)</button>';
+  const con = p.Renglones.filter(r => String(r.Descripcion).trim() || r.Hora);
+  if (con.length) s += '<p class="ayuda">Inicio: ' + fechaVer(con[0].Fecha) + ' ' + esc(con[0].Hora) + ' · Fin: ' + fechaVer(con[con.length - 1].Fecha) + ' ' + esc(con[con.length - 1].Hora) + '</p>';
+
+  s += '<section class="tarjeta"><label>Observaciones<textarea rows="2" data-pt="Observaciones">' + esc(p.Observaciones) + '</textarea></label>' +
+    '<div class="fila2"><label>Operador<input data-pt="Operador" value="' + esc(p.Operador) + '" placeholder="' + esc(ses.nombre) + '"></label>' +
+    '<label>Representante del cliente<input data-pt="RepresentanteCliente" value="' + esc(p.RepresentanteCliente) + '"></label></div>' +
+    '<div class="firmas">' + cajaFirma('parte|FirmaOperador', p.FirmaOperador, 'Firma operador', p.Operador) +
+    cajaFirma('parte|FirmaCliente', p.FirmaCliente, 'Firma representante cliente', p.RepresentanteCliente) + '</div>' +
+    '<p class="ayuda">Con la firma se arma el PDF de esta hoja en Drive. Si corregís algo después, se vuelve a armar.</p></section>';
   return s;
+}
+
+// ------------------------------------------------------------ encuesta de satisfacción (PEO-001-F6)
+
+const ITEMS_ENCUESTA = [['Informes', 'Informes técnicos entregados al cliente'],
+  ['Cumplimiento', 'Cumplimiento de plazo de entrega, programas y herramientas'],
+  ['Servicio', 'Servicio de operador (asesoramiento, atención, predisposición, puntualidad)'],
+  ['Presentacion', 'Presentación operador (higiene, limpieza, uso de EPP)'],
+  ['Documentacion', 'Documentación operativa (certificados, partes operativos, diseño inst. final)'],
+  ['Atencion', 'Atención al cliente (trato, resolución de problemas y consultas)'],
+  ['Qhse', 'Práctica HSE (comportamiento, respeto de normas y procedimientos)']];
+const CALIFICACIONES = ['Excelente', 'Muy bueno', 'Bueno', 'Regular', 'Malo'];
+
+function vistaEncuesta(o) {
+  const e = o.loc.Encuesta;
+  let s = '<section class="tarjeta"><p class="ayuda">La completa el representante del cliente. Pasale la tablet.</p><div class="fila2">' +
+    '<label>Fecha<input type="date" data-en="Fecha" value="' + esc(e.Fecha || '') + '"></label>' +
+    '<label>Encuestado (representante del cliente)<input data-en="Encuestado" value="' + esc(e.Encuestado || '') + '"></label></div></section>';
+  ITEMS_ENCUESTA.forEach(([k, t], n) => {
+    s += '<section class="herr"><div class="herr-tit"><span class="num">' + (n + 1) + '</span>' + esc(t) + '</div><div class="calif">' +
+      CALIFICACIONES.map(c => '<button class="' + (e[k] === c ? 'si' : '') + '" data-cal="' + k + '" data-val="' + c + '">' + c + '</button>').join('') + '</div></section>';
+  });
+  s += '<section class="tarjeta"><label>Comentarios<textarea rows="3" data-en="Comentarios">' + esc(e.Comentarios || '') + '</textarea></label>' +
+    '<label>Operador<input data-en="Operador" value="' + esc(e.Operador || '') + '" placeholder="' + esc(ses.nombre) + '"></label>' +
+    '<div class="firmas">' + cajaFirma('encuesta|FirmaOperador', e.FirmaOperador, 'Firma operador', e.Operador) +
+    cajaFirma('encuesta|FirmaCliente', e.FirmaCliente, 'Firma representante cliente', e.Encuestado) + '</div></section>';
+  return s;
+}
+
+// ------------------------------------------------------------ firma en pantalla
+
+function abrirFirma(titulo, alGuardar) {
+  const capa = document.createElement('div');
+  capa.className = 'capa';
+  capa.innerHTML = '<div class="firma-caja"><div class="firma-tit">' + esc(titulo) + '</div><canvas></canvas>' +
+    '<div class="botones"><button data-f="borrar">Borrar</button><span style="flex:1"></span><button data-f="cancelar">Cancelar</button><button class="primario" data-f="listo">Guardar firma</button></div></div>';
+  document.body.appendChild(capa);
+  const cv = capa.querySelector('canvas');
+  const w = Math.min(window.innerWidth - 48, 900), h = Math.round(w / 3);
+  const dpr = window.devicePixelRatio || 1;
+  cv.style.width = w + 'px'; cv.style.height = h + 'px';
+  cv.width = Math.round(w * dpr); cv.height = Math.round(h * dpr);
+  const ctx = cv.getContext('2d');
+  const preparar = () => { ctx.setTransform(dpr, 0, 0, dpr, 0, 0); ctx.lineWidth = 2.6; ctx.lineCap = 'round'; ctx.lineJoin = 'round'; ctx.strokeStyle = '#111'; ctx.fillStyle = '#111'; };
+  preparar();
+  let dibujando = false, hay = false, ult = null;
+  const pos = e => { const r = cv.getBoundingClientRect(); return { x: e.clientX - r.left, y: e.clientY - r.top }; };
+  cv.addEventListener('pointerdown', e => { e.preventDefault(); cv.setPointerCapture(e.pointerId); dibujando = true; hay = true; ult = pos(e); ctx.beginPath(); ctx.arc(ult.x, ult.y, 1.3, 0, 2 * Math.PI); ctx.fill(); });
+  cv.addEventListener('pointermove', e => { if (!dibujando) return; const p = pos(e); ctx.beginPath(); ctx.moveTo(ult.x, ult.y); ctx.lineTo(p.x, p.y); ctx.stroke(); ult = p; });
+  ['pointerup', 'pointercancel', 'pointerleave'].forEach(t => cv.addEventListener(t, () => { dibujando = false; }));
+  capa.addEventListener('click', e => {
+    const b = e.target.closest('button[data-f]');
+    if (!b) return;
+    e.stopPropagation();
+    if (b.dataset.f === 'borrar') { ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.clearRect(0, 0, cv.width, cv.height); preparar(); hay = false; return; }
+    if (b.dataset.f === 'cancelar') { capa.remove(); return; }
+    if (!hay) { avisar('Firmá dentro del recuadro.', true); return; }
+    // Se guarda chica (600×200) para que no pese: va en la operación y en el PDF.
+    const out = document.createElement('canvas'); out.width = 600; out.height = 200;
+    out.getContext('2d').drawImage(cv, 0, 0, 600, 200);
+    capa.remove();
+    alGuardar(out.toDataURL('image/png'));
+  });
 }
 
 function dato(et, val) { return '<div class="dato"><div class="et">' + esc(et) + '</div><div class="va">' + (esc(val) || '—') + '</div></div>'; }
@@ -414,6 +595,10 @@ document.addEventListener('input', e => {
   const d = el.dataset;
   if (d.it !== undefined) cambio(v => { const it = v.Items.find(x => x.i === Number(d.it)); if (it) it[d.k] = el.value; });
   else if (d.bk !== undefined) cambio(v => { const b = buscarBk(v, d.bk); if (b) b[d.k] = el.value; });
+  else if (d.pt) cambio(v => { const p = hojaActual(v); if (p) p[d.pt] = d.num ? numero(el.value) : el.value; });
+  else if (d.pr !== undefined) cambio(v => { const p = hojaActual(v); const x = p && p.Pruebas[Number(d.pr)]; if (x) x[d.k] = d.num ? numero(el.value) : el.value; if (d.k === 'Tipo') ui.repintar = true; });
+  else if (d.rg !== undefined) cambio(v => { const p = hojaActual(v); const r = p && p.Renglones[Number(d.rg)]; if (r) r[d.k] = d.k === 'Fecha' ? (el.value || null) : el.value; });
+  else if (d.en) cambio(v => { v.Encuesta[d.en] = d.en === 'Fecha' ? (el.value || null) : el.value; });
   else if (d.p) cambio(v => { v.Preparacion[d.p] = el.value; });
   else if (d.cf) cambio(v => { v.ChecklistFinal[d.cf] = el.value; });
 });
@@ -442,7 +627,45 @@ document.addEventListener('click', e => {
 function clic(b) {
   const d = b.dataset;
   if (d.ir) { ui.vista = d.ir; pintar(); window.scrollTo(0, 0); return; }
-  if (d.abrir) { ui.vista = 'op'; ui.id = d.abrir; ui.pestana = ops[d.abrir].loc.Etapa === 'Cierre' || ops[d.abrir].loc.Etapa === 'EnOperacion' && todasConSerie(ops[d.abrir].loc) ? 'final' : 'inicial'; pintar(); window.scrollTo(0, 0); return; }
+  if (d.abrir) {
+    const v = ops[d.abrir].loc;
+    ui.vista = 'op'; ui.id = d.abrir; ui.hoja = null;
+    ui.pestana = v.Etapa === 'EnOperacion' ? 'parte' : v.Etapa === 'Cierre' ? (firmada(v.Encuesta) ? 'final' : 'encuesta') : 'inicial';
+    pintar(); window.scrollTo(0, 0); return;
+  }
+  if (d.hoja) { ui.hoja = Number(d.hoja); pintar(); return; }
+  if (d.res) {
+    cambio(v => { const p = hojaActual(v); const x = p && p.Pruebas[Number(d.pr)]; if (x) x.Resultado = x.Resultado === d.res ? '' : d.res; });
+    pintar(); return;
+  }
+  if (d.quitarpr) { cambio(v => { const p = hojaActual(v); if (p) p.Pruebas.splice(Number(d.quitarpr), 1); }); pintar(); return; }
+  if (d.quitarrg) {
+    const p = hojaActual(opActual().loc), r = p && p.Renglones[Number(d.quitarrg)];
+    if (r && String(r.Descripcion).trim() && !confirm('¿Quitar este renglón del parte?')) return;
+    cambio(v => { const q = hojaActual(v); if (q) q.Renglones.splice(Number(d.quitarrg), 1); }); pintar(); return;
+  }
+  if (d.cal) { cambio(v => { v.Encuesta[d.cal] = v.Encuesta[d.cal] === d.val ? '' : d.val; if (!v.Encuesta.Fecha) v.Encuesta.Fecha = hoy(); }); pintar(); return; }
+  if (d.firma || d.quitarfirma) {
+    const [doc, campo] = (d.firma || d.quitarfirma).split('|');
+    const destino = v => (doc === 'parte' ? hojaActual(v) : v.Encuesta);
+    if (d.quitarfirma) {
+      if (!confirm('¿Quitar esta firma?')) return;
+      cambio(v => { const x = destino(v); if (x) x[campo] = ''; }); pintar(); return;
+    }
+    const x0 = destino(opActual().loc);
+    const nombre = campo === 'FirmaOperador' ? (x0.Operador || ses.nombre) : (doc === 'parte' ? x0.RepresentanteCliente : x0.Encuestado);
+    abrirFirma((campo === 'FirmaOperador' ? 'Firma del operador' : 'Firma del representante del cliente') + (nombre ? ': ' + nombre : ''), url => {
+      cambio(v => {
+        const x = destino(v); if (!x) return;
+        x[campo] = url;
+        if (campo === 'FirmaOperador' && !x.Operador) x.Operador = ses.nombre;
+        if (doc === 'encuesta' && !x.Fecha) x.Fecha = hoy();
+      });
+      pintar();
+      avisar(navigator.onLine ? 'Firma guardada. Se sube y se arma el PDF.' : 'Firma guardada en la tablet. El PDF se arma cuando haya señal.');
+    });
+    return;
+  }
   if (d.pestana) { ui.pestana = d.pestana; pintar(); window.scrollTo(0, 0); return; }
   if (d.marca) {
     cambio(v => {
@@ -457,6 +680,8 @@ function clic(b) {
   if (d.quitar) { cambio(v => { const b = buscarBk(v, d.quitar); v.Backup = v.Backup.filter(x => x !== b); }); pintar(); return; }
   if (d.accion && acciones[d.accion]) acciones[d.accion](b);
 }
+
+function numero(t) { if (t === '' || t === null || t === undefined) return null; const n = Number(String(t).replace(',', '.')); return isFinite(n) ? n : null; }
 
 function todasConSerie(v) { return v.Items.length > 0 && v.Items.every(i => String(i.NumeroSerie).trim()); }
 
@@ -511,6 +736,32 @@ const acciones = {
     pintar(); window.scrollTo(0, 0);
     avisar(navigator.onLine ? 'Checklist final terminado: se sube y se arma el PDF.' : 'Checklist final terminado y guardado en la tablet. Se sube cuando haya señal.');
     if (navigator.onLine) sincronizar(false);
+  },
+  nuevaHoja() {
+    let hoja = 1;
+    cambio(v => {
+      const ant = v.Partes[v.Partes.length - 1];
+      hoja = ant ? ant.Hoja + 1 : 1;
+      v.Partes.push({ Hoja: hoja, Certificado: ant ? ant.Certificado : '', NivelM: null, Pruebas: [], EmpaquetadoBdp: '', Renglones: [], Observaciones: '',
+        Operador: (ant && ant.Operador) || ses.nombre, RepresentanteCliente: ant ? ant.RepresentanteCliente : '', FirmaOperador: '', FirmaCliente: '' });
+    });
+    ui.hoja = hoja; pintar();
+  },
+  agregarPrueba() {
+    cambio(v => { const p = hojaActual(v); if (p) p.Pruebas.push({ Tipo: '', DesdeM: null, HastaM: null, Psi: null, Minutos: null, Resultado: '' }); });
+    pintar();
+    const ins = document.querySelectorAll('input[data-pr][data-k="Tipo"]');
+    if (ins.length) ins[ins.length - 1].focus();
+  },
+  agregarRenglon() {
+    cambio(v => {
+      const p = hojaActual(v); if (!p) return;
+      // Fecha y hora de ahora: si se carga después, se corrigen a mano.
+      p.Renglones.push({ Fecha: hoy(), Hora: ahoraHora(), Descripcion: '' });
+    });
+    pintar();
+    const tas = document.querySelectorAll('textarea[data-rg]');
+    if (tas.length) { tas[tas.length - 1].focus(); tas[tas.length - 1].scrollIntoView({ block: 'center' }); }
   },
   agregarBackup() {
     cambio(v => { v.Backup.push({ i: -1, k: nuevaClave(), Descripcion: '', NumeroProducto: '', NumeroSerie: '', Nota: '', Carga: false, Utiliza: false, Regresa: false }); });

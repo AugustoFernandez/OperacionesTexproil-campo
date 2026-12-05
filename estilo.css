@@ -69,3 +69,31 @@ input.serie { font-family: ui-monospace, Consolas, monospace; font-size: 20px; l
 .aviso.oculto { display: none; }
 .aviso button { margin-left: 10px; min-height: 36px; }
 hr { border: 0; border-top: 1px solid var(--linea); margin: 16px 0; }
+textarea { field-sizing: content; min-height: 3.2em; }
+.pestanas button { padding: 8px 6px; font-size: 15px; }
+.hojas { display: flex; flex-wrap: wrap; gap: 8px; margin: 10px 0; }
+.hojas button.activa { background: var(--azul); color: #fff; border-color: var(--azul); font-weight: 600; }
+.hta { display: grid; grid-template-columns: 1.4fr 1fr; gap: 10px; align-items: end; padding: 8px 0; border-bottom: 1px solid #eef0f2; }
+.hta:last-of-type { border-bottom: 0; }
+@media (max-width: 640px) { .hta { grid-template-columns: 1fr; } }
+.renglon { background: #fff; border-radius: 12px; padding: 10px 12px; margin: 8px 0; box-shadow: 0 1px 2px rgba(0,0,0,.06); }
+.renglon.dia { margin-top: 18px; border-top: 3px solid #FFE08A; }
+.fila-rg { display: flex; gap: 8px; align-items: center; }
+.fila-rg input[type=date] { max-width: 190px; margin: 0; }
+.fila-rg input[type=time] { max-width: 130px; margin: 0; }
+.fila-rg .quitar { margin-left: auto; }
+.calif { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
+.calif button { flex: 1; min-width: 100px; }
+.calif button.si { background: var(--azul); color: #fff; border-color: var(--azul); font-weight: 600; }
+.firmas { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; margin-top: 12px; }
+@media (max-width: 640px) { .firmas { grid-template-columns: 1fr; } }
+.firma { border: 1px dashed #9ca3af; border-radius: 12px; padding: 10px; text-align: center; background: #fafafa; }
+.firma .et { font-size: 14px; color: var(--gris); margin-bottom: 6px; }
+.firma img { max-width: 100%; height: 110px; object-fit: contain; display: block; margin: 0 auto; background: #fff; }
+.firma .botones { justify-content: center; margin-top: 6px; }
+.firmar { width: 100%; min-height: 110px; font-size: 18px; background: #fff; }
+.capa { position: fixed; inset: 0; z-index: 20; background: rgba(17,24,39,.55); display: flex; align-items: center; justify-content: center; }
+.firma-caja { background: #fff; border-radius: 14px; padding: 16px; box-shadow: 0 10px 30px rgba(0,0,0,.35); }
+.firma-tit { font-weight: 700; color: var(--azul); margin-bottom: 8px; font-size: 18px; }
+.firma-caja canvas { display: block; border: 2px solid var(--linea); border-radius: 10px; background: #fff; touch-action: none;
+  background-image: linear-gradient(to top, transparent 24%, #e5e7eb 24%, #e5e7eb calc(24% + 1px), transparent calc(24% + 1px)); }
