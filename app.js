@@ -85,6 +85,8 @@ function normalizar(v) {
   v.Backup = v.Backup || [];
   v.Partes = v.Partes || [];
   v.Encuesta = v.Encuesta || {};
+  v.InicioOperativo = v.InicioOperativo || { Fecha: null, Operador: '', ResultadoAgv: '', Controles: {}, ObservacionesCaja: '', Observaciones: '' };
+  if (!v.InicioOperativo.Controles || Array.isArray(v.InicioOperativo.Controles)) v.InicioOperativo.Controles = {};
   return v;
 }
 
@@ -152,6 +154,10 @@ function diferencias(ref, loc) {
   if (partes.length) c.partes = clonar(partes);
   partes.forEach(p => { if (firmada(p)) pdf.push('parte:' + p.Hoja); });
   if (tocaPartes) loc.Partes.forEach(p => { if (firmada(p) && pdf.indexOf('parte:' + p.Hoja) < 0) pdf.push('parte:' + p.Hoja); });
+  if (canon(loc.InicioOperativo) !== canon(ref.InicioOperativo)) {
+    c.inicioOperativo = clonar(loc.InicioOperativo);
+    if (inicioCompleto(loc.InicioOperativo)) pdf.push('inicio');
+  }
   if (canon(loc.Encuesta) !== canon(ref.Encuesta)) { c.encuesta = clonar(loc.Encuesta); if (firmada(loc.Encuesta)) pdf.push('encuesta'); }
   const hay = Object.keys(c).length > 0;
   if (hay && inicial) pdf.unshift('inicial');
@@ -181,6 +187,7 @@ function aplicar(vista, c) {
   });
   v.Partes.sort((a, b) => a.Hoja - b.Hoja);
   if (c.encuesta) v.Encuesta = clonar(c.encuesta);
+  if (c.inicioOperativo) v.InicioOperativo = clonar(c.inicioOperativo);
   return v;
 }
 
@@ -359,6 +366,7 @@ function vistaLista() {
       '<div class="op-datos">' + esc(v.TipoInstalacion) + ' · rev. ' + esc(v.Revision) + (v.Preparacion.Fecha ? ' · despacho ' + fechaVer(v.Preparacion.Fecha) : '') + '</div>' +
       '<div class="op-pie"><span class="chip etapa">' + esc(ETAPAS[v.Etapa] || v.Etapa) + '</span>' + marca +
       (faltan ? '<span class="chip">' + faltan + ' sin N° de serie</span>' : '') +
+      (inicioCompleto(v.InicioOperativo) ? '<span class="chip ok">Inicio ✓</span>' : '') +
       (v.Partes.length ? '<span class="chip">Parte: ' + v.Partes.length + (v.Partes.length > 1 ? ' hojas' : ' hoja') + '</span>' : '') +
       (firmada(v.Encuesta) ? '<span class="chip ok">Encuesta firmada</span>' : '') + '</div></button>';
   });
@@ -384,8 +392,10 @@ function vistaOperacion(o) {
   if (o.subido && !pendiente(o)) s += '<div class="ok-sub">Subido a las ' + horaVer(o.subido) + (o.pdfs && o.pdfs.length ? ' · PDF en Drive: ' + esc(o.pdfs.join(', ')) : '') + '</div>';
   s += '</section>';
 
+  const pestInicio = 'Inicio' + (inicioCompleto(v.InicioOperativo) ? ' ✓' : '');
   const pest = (k, t) => '<button class="' + (ui.pestana === k ? 'activa' : '') + '" data-pestana="' + k + '">' + t + '</button>';
-  s += '<div class="pestanas">' + pest('inicial', 'Checklist inicial') + pest('parte', 'Parte') + pest('final', 'Checklist final') + pest('encuesta', 'Encuesta') + '</div>';
+  s += '<div class="pestanas">' + pest('inicio', pestInicio) + pest('inicial', 'Checklist inicial') + pest('parte', 'Parte') + pest('final', 'Checklist final') + pest('encuesta', 'Encuesta') + '</div>';
+  if (ui.pestana === 'inicio') return s + vistaInicio(o) + pieSubir();
   if (ui.pestana === 'parte') return s + vistaParte(o) + pieSubir();
   if (ui.pestana === 'encuesta') return s + vistaEncuesta(o) + pieSubir();
 
@@ -437,6 +447,45 @@ function vistaOperacion(o) {
 function pieSubir() {
   return '<div class="botones pie"><button class="primario" data-accion="subirAhora"' + (sincronizando ? ' disabled' : '') + '>Subir ahora</button></div>';
 }
+
+// ------------------------------------------------------------ inicio operativo – controles generales (PEO-001-F4)
+
+const EPP = ['Casco', 'Guantes', 'Anteojos', 'Protección auditiva', 'Mameluco', 'Botines'];
+const CAJA_HERRAMIENTAS = ['Llave francesa n°12', 'Juego dest. Phillips', 'Juego dest. plano', 'Allen en pulgadas', 'Calibre pie de rey', 'Compás int/ext',
+  'Marcador', 'Cepillo alambre', 'Cutter', 'Trapos', 'Lima plana', 'Lima triangular', 'Cinta métrica', 'Grasa', 'Arco sierra',
+  'Detector H2S', 'Llave 1/2" y 3/8"', 'WD-40', 'Pinza universal', 'Pinza seeger'];
+const ADICIONALES = ['Remito', 'Certificado', 'Impresora', 'Hojas en blanco', 'Checklist inicial de herramientas'];
+const GRUPOS_INICIO = { epp: [EPP, 'SI', 'NO'], caja: [CAJA_HERRAMIENTAS, 'SI', 'NO'], adic: [ADICIONALES, 'SI', 'N/A'] };
+
+function inicioCompleto(e) {
+  return !!(e && String(e.Operador || '').trim() && EPP.concat(CAJA_HERRAMIENTAS, ADICIONALES).every(k => e.Controles[k]));
+}
+
+function vistaInicio(o) {
+  const e = o.loc.InicioOperativo;
+  const faltan = EPP.concat(CAJA_HERRAMIENTAS, ADICIONALES).filter(k => !e.Controles[k]).length;
+  const grupo = (clave, titulo) => {
+    const [lista, si, no] = GRUPOS_INICIO[clave];
+    return '<div class="cabecera"><h3>' + titulo + '</h3><button data-todos="' + clave + '">Todo ' + si + '</button></div><section class="tarjeta controles">' +
+      lista.map(k => '<div class="ctl"><span>' + esc(k) + '</span><span class="sino">' +
+        [si, no].map(val => '<button class="' + (e.Controles[k] === val ? (val === 'NO' ? 'no' : 'si') : '') + '" data-ctl="' + esc(k) + '" data-val="' + val + '">' + val + '</button>').join('') +
+        '</span></div>').join('') + '</section>';
+  };
+  let s = '<section class="tarjeta"><p class="ayuda">Al llegar a la locación, antes de empezar.</p><div class="fila3">' +
+    '<label>Operador<input data-io="Operador" value="' + esc(e.Operador) + '" placeholder="' + esc(ses.nombre) + '"></label>' +
+    '<label>Resultado AGV<input data-io="ResultadoAgv" inputmode="decimal" value="' + esc(e.ResultadoAgv) + '"></label>' +
+    '<label>Fecha<input type="date" data-io="Fecha" value="' + esc(e.Fecha || '') + '"></label></div></section>';
+  s += grupo('epp', 'Control de EPP') + grupo('caja', 'Control caja de herramientas');
+  s += '<section class="tarjeta"><label>Observaciones de la caja de herramientas<textarea rows="2" data-io="ObservacionesCaja">' + esc(e.ObservacionesCaja) + '</textarea></label></section>';
+  s += grupo('adic', 'Controles adicionales');
+  s += '<section class="tarjeta"><label>Observaciones<textarea rows="2" data-io="Observaciones">' + esc(e.Observaciones) + '</textarea></label></section>';
+  s += inicioCompleto(e) ? '<div class="paso ok">Inicio operativo completo. Se arma el PDF al subir.</div>'
+    : '<div class="paso">Faltan ' + faltan + ' control(es)' + (String(e.Operador || '').trim() ? '' : ' y el nombre del operador') + '. Con todo completo se arma el PDF.</div>';
+  return s;
+}
+
+/** Al tocar algo del inicio operativo por primera vez: fecha de hoy y el operador que ingresó. */
+function completarInicio(e) { if (!e.Fecha) e.Fecha = hoy(); if (!String(e.Operador || '').trim()) e.Operador = ses.nombre; }
 
 // ------------------------------------------------------------ parte operativo (PEO-001-F5)
 
@@ -598,6 +647,7 @@ document.addEventListener('input', e => {
   else if (d.pt) cambio(v => { const p = hojaActual(v); if (p) p[d.pt] = d.num ? numero(el.value) : el.value; });
   else if (d.pr !== undefined) cambio(v => { const p = hojaActual(v); const x = p && p.Pruebas[Number(d.pr)]; if (x) x[d.k] = d.num ? numero(el.value) : el.value; if (d.k === 'Tipo') ui.repintar = true; });
   else if (d.rg !== undefined) cambio(v => { const p = hojaActual(v); const r = p && p.Renglones[Number(d.rg)]; if (r) r[d.k] = d.k === 'Fecha' ? (el.value || null) : el.value; });
+  else if (d.io) cambio(v => { const e = v.InicioOperativo; e[d.io] = d.io === 'Fecha' ? (el.value || null) : el.value; if (d.io !== 'Operador' && d.io !== 'Fecha') completarInicio(e); });
   else if (d.en) cambio(v => { v.Encuesta[d.en] = d.en === 'Fecha' ? (el.value || null) : el.value; });
   else if (d.p) cambio(v => { v.Preparacion[d.p] = el.value; });
   else if (d.cf) cambio(v => { v.ChecklistFinal[d.cf] = el.value; });
@@ -630,10 +680,19 @@ function clic(b) {
   if (d.abrir) {
     const v = ops[d.abrir].loc;
     ui.vista = 'op'; ui.id = d.abrir; ui.hoja = null;
-    ui.pestana = v.Etapa === 'EnOperacion' ? 'parte' : v.Etapa === 'Cierre' ? (firmada(v.Encuesta) ? 'final' : 'encuesta') : 'inicial';
+    ui.pestana = v.Etapa === 'EnOperacion' ? 'parte' : v.Etapa === 'Cierre' ? (firmada(v.Encuesta) ? 'final' : 'encuesta') : inicioCompleto(v.InicioOperativo) ? 'inicial' : 'inicio';
     pintar(); window.scrollTo(0, 0); return;
   }
   if (d.hoja) { ui.hoja = Number(d.hoja); pintar(); return; }
+  if (d.ctl) {
+    cambio(v => { const e = v.InicioOperativo; e.Controles[d.ctl] = e.Controles[d.ctl] === d.val ? undefined : d.val; if (!e.Controles[d.ctl]) delete e.Controles[d.ctl]; completarInicio(e); });
+    pintar(); return;
+  }
+  if (d.todos) {
+    const [lista, si] = GRUPOS_INICIO[d.todos];
+    cambio(v => { const e = v.InicioOperativo; lista.forEach(k => { if (!e.Controles[k]) e.Controles[k] = si; }); completarInicio(e); });
+    pintar(); return;
+  }
   if (d.res) {
     cambio(v => { const p = hojaActual(v); const x = p && p.Pruebas[Number(d.pr)]; if (x) x.Resultado = x.Resultado === d.res ? '' : d.res; });
     pintar(); return;

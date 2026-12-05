@@ -97,3 +97,12 @@ textarea { field-sizing: content; min-height: 3.2em; }
 .firma-tit { font-weight: 700; color: var(--azul); margin-bottom: 8px; font-size: 18px; }
 .firma-caja canvas { display: block; border: 2px solid var(--linea); border-radius: 10px; background: #fff; touch-action: none;
   background-image: linear-gradient(to top, transparent 24%, #e5e7eb 24%, #e5e7eb calc(24% + 1px), transparent calc(24% + 1px)); }
+.pestanas { flex-wrap: wrap; }
+.pestanas button { flex: 1 1 18%; min-width: 120px; }
+.controles { padding: 4px 14px; }
+.ctl { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 7px 0; border-bottom: 1px solid #eef0f2; }
+.ctl:last-child { border-bottom: 0; }
+.sino { display: flex; gap: 8px; }
+.sino button { min-width: 74px; font-weight: 600; }
+.sino button.si { background: var(--verde); border-color: var(--verde); color: #fff; }
+.sino button.no { background: var(--rojo); border-color: var(--rojo); color: #fff; }
