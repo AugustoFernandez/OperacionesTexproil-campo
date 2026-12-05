@@ -85,8 +85,13 @@ function normalizar(v) {
   v.Backup = v.Backup || [];
   v.Partes = v.Partes || [];
   v.Encuesta = v.Encuesta || {};
-  v.InicioOperativo = v.InicioOperativo || { Fecha: null, Operador: '', ResultadoAgv: '', Controles: {}, ObservacionesCaja: '', Observaciones: '' };
-  if (!v.InicioOperativo.Controles || Array.isArray(v.InicioOperativo.Controles)) v.InicioOperativo.Controles = {};
+  // Inicio operativo: uno por operador (cada relevo hace el suyo). Lo bajado antes traía uno solo (InicioOperativo).
+  if (!Array.isArray(v.Inicios)) {
+    const e = v.InicioOperativo;
+    v.Inicios = e && (String(e.Operador || '').trim() || Object.keys(e.Controles || {}).length) ? [Object.assign({ Usuario: '' }, e)] : [];
+  }
+  delete v.InicioOperativo;
+  v.Inicios.forEach(e => { if (!e.Controles || Array.isArray(e.Controles)) e.Controles = {}; });
   return v;
 }
 
@@ -154,9 +159,11 @@ function diferencias(ref, loc) {
   if (partes.length) c.partes = clonar(partes);
   partes.forEach(p => { if (firmada(p)) pdf.push('parte:' + p.Hoja); });
   if (tocaPartes) loc.Partes.forEach(p => { if (firmada(p) && pdf.indexOf('parte:' + p.Hoja) < 0) pdf.push('parte:' + p.Hoja); });
-  if (canon(loc.InicioOperativo) !== canon(ref.InicioOperativo)) {
-    c.inicioOperativo = clonar(loc.InicioOperativo);
-    if (inicioCompleto(loc.InicioOperativo)) pdf.push('inicio');
+  // Sólo el inicio de este operador: los de los otros los cargan ellos en su tablet.
+  const mioL = miInicio(loc), mioR = miInicio(ref);
+  if (mioL && (!mioR || canon(mioL) !== canon(mioR))) {
+    c.inicios = [clonar(mioL)];
+    if (inicioCompleto(mioL)) pdf.push('inicio:' + ses.usuario);
   }
   if (canon(loc.Encuesta) !== canon(ref.Encuesta)) { c.encuesta = clonar(loc.Encuesta); if (firmada(loc.Encuesta)) pdf.push('encuesta'); }
   const hay = Object.keys(c).length > 0;
@@ -187,7 +194,10 @@ function aplicar(vista, c) {
   });
   v.Partes.sort((a, b) => a.Hoja - b.Hoja);
   if (c.encuesta) v.Encuesta = clonar(c.encuesta);
-  if (c.inicioOperativo) v.InicioOperativo = clonar(c.inicioOperativo);
+  (c.inicios || []).forEach(e => {
+    const n = v.Inicios.findIndex(x => (x.Usuario && x.Usuario === e.Usuario) || (!x.Usuario && igual(x.Operador, e.Operador)));
+    if (n >= 0) v.Inicios[n] = clonar(e); else v.Inicios.push(clonar(e));
+  });
   return v;
 }
 
@@ -366,7 +376,7 @@ function vistaLista() {
       '<div class="op-datos">' + esc(v.TipoInstalacion) + ' · rev. ' + esc(v.Revision) + (v.Preparacion.Fecha ? ' · despacho ' + fechaVer(v.Preparacion.Fecha) : '') + '</div>' +
       '<div class="op-pie"><span class="chip etapa">' + esc(ETAPAS[v.Etapa] || v.Etapa) + '</span>' + marca +
       (faltan ? '<span class="chip">' + faltan + ' sin N° de serie</span>' : '') +
-      (inicioCompleto(v.InicioOperativo) ? '<span class="chip ok">Inicio ✓</span>' : '') +
+      (inicioCompleto(miInicio(v)) ? '<span class="chip ok">Inicio ✓</span>' : '') +
       (v.Partes.length ? '<span class="chip">Parte: ' + v.Partes.length + (v.Partes.length > 1 ? ' hojas' : ' hoja') + '</span>' : '') +
       (firmada(v.Encuesta) ? '<span class="chip ok">Encuesta firmada</span>' : '') + '</div></button>';
   });
@@ -392,7 +402,7 @@ function vistaOperacion(o) {
   if (o.subido && !pendiente(o)) s += '<div class="ok-sub">Subido a las ' + horaVer(o.subido) + (o.pdfs && o.pdfs.length ? ' · PDF en Drive: ' + esc(o.pdfs.join(', ')) : '') + '</div>';
   s += '</section>';
 
-  const pestInicio = 'Inicio' + (inicioCompleto(v.InicioOperativo) ? ' ✓' : '');
+  const pestInicio = 'Inicio' + (inicioCompleto(miInicio(v)) ? ' ✓' : '');
   const pest = (k, t) => '<button class="' + (ui.pestana === k ? 'activa' : '') + '" data-pestana="' + k + '">' + t + '</button>';
   s += '<div class="pestanas">' + pest('inicio', pestInicio) + pest('inicial', 'Checklist inicial') + pest('parte', 'Parte') + pest('final', 'Checklist final') + pest('encuesta', 'Encuesta') + '</div>';
   if (ui.pestana === 'inicio') return s + vistaInicio(o) + pieSubir();
@@ -461,8 +471,21 @@ function inicioCompleto(e) {
   return !!(e && String(e.Operador || '').trim() && EPP.concat(CAJA_HERRAMIENTAS, ADICIONALES).every(k => e.Controles[k]));
 }
 
+/** El inicio de este operador: por usuario, o el de antes (sin usuario) si tiene su nombre. */
+function esMio(e) { return !!ses && (e.Usuario ? e.Usuario === ses.usuario : igual(e.Operador, ses.nombre)); }
+function miInicio(v) { return (v.Inicios || []).find(esMio) || null; }
+function inicioNuevo() { return { Usuario: ses.usuario, Fecha: null, Operador: ses.nombre, ResultadoAgv: '', Controles: {}, ObservacionesCaja: '', Observaciones: '' }; }
+/** Para editar: el mío, o uno nuevo a mi nombre. */
+function tomarMiInicio(v) {
+  let e = miInicio(v);
+  if (!e) { e = inicioNuevo(); v.Inicios.push(e); }
+  if (!e.Usuario) e.Usuario = ses.usuario;
+  return e;
+}
+
 function vistaInicio(o) {
-  const e = o.loc.InicioOperativo;
+  const e = miInicio(o.loc) || inicioNuevo();
+  const otros = o.loc.Inicios.filter(x => !esMio(x));
   const faltan = EPP.concat(CAJA_HERRAMIENTAS, ADICIONALES).filter(k => !e.Controles[k]).length;
   const grupo = (clave, titulo) => {
     const [lista, si, no] = GRUPOS_INICIO[clave];
@@ -471,7 +494,10 @@ function vistaInicio(o) {
         [si, no].map(val => '<button class="' + (e.Controles[k] === val ? (val === 'NO' ? 'no' : 'si') : '') + '" data-ctl="' + esc(k) + '" data-val="' + val + '">' + val + '</button>').join('') +
         '</span></div>').join('') + '</section>';
   };
-  let s = '<section class="tarjeta"><p class="ayuda">Al llegar a la locación, antes de empezar.</p><div class="fila3">' +
+  let s = otros.length ? '<section class="tarjeta"><p class="ayuda">Cada operador hace su inicio al llegar (también los relevos). Ya lo hicieron:</p><div class="op-pie">' +
+    otros.map(x => '<span class="chip ' + (inicioCompleto(x) ? 'ok' : 'pend') + '">' + esc(x.Operador || 'Sin nombre') + (x.Fecha ? ' · ' + fechaVer(x.Fecha) : '') +
+      (inicioCompleto(x) ? ' ✓' : ' (incompleto)') + '</span>').join('') + '</div></section>' : '';
+  s += '<section class="tarjeta"><p class="ayuda">Tu inicio operativo: al llegar a la locación, antes de empezar.</p><div class="fila3">' +
     '<label>Operador<input data-io="Operador" value="' + esc(e.Operador) + '" placeholder="' + esc(ses.nombre) + '"></label>' +
     '<label>Resultado AGV<input data-io="ResultadoAgv" inputmode="decimal" value="' + esc(e.ResultadoAgv) + '"></label>' +
     '<label>Fecha<input type="date" data-io="Fecha" value="' + esc(e.Fecha || '') + '"></label></div></section>';
@@ -657,7 +683,7 @@ document.addEventListener('input', e => {
   else if (d.pt) cambio(v => { const p = hojaActual(v); if (p) p[d.pt] = d.num ? numero(el.value) : el.value; });
   else if (d.pr !== undefined) cambio(v => { const p = hojaActual(v); const x = p && p.Pruebas[Number(d.pr)]; if (x) x[d.k] = d.num ? numero(el.value) : el.value; if (d.k === 'Tipo') ui.repintar = true; });
   else if (d.rg !== undefined) cambio(v => { const p = hojaActual(v); const r = p && p.Renglones[Number(d.rg)]; if (r) r[d.k] = d.k === 'Fecha' ? (el.value || null) : el.value; });
-  else if (d.io) cambio(v => { const e = v.InicioOperativo; e[d.io] = d.io === 'Fecha' ? (el.value || null) : el.value; if (d.io !== 'Operador' && d.io !== 'Fecha') completarInicio(e); });
+  else if (d.io) cambio(v => { const e = tomarMiInicio(v); e[d.io] = d.io === 'Fecha' ? (el.value || null) : el.value; if (d.io !== 'Operador' && d.io !== 'Fecha') completarInicio(e); });
   else if (d.en) cambio(v => { v.Encuesta[d.en] = d.en === 'Fecha' ? (el.value || null) : el.value; });
   else if (d.p) cambio(v => { v.Preparacion[d.p] = el.value; });
   else if (d.cf) cambio(v => { v.ChecklistFinal[d.cf] = el.value; });
@@ -690,17 +716,18 @@ function clic(b) {
   if (d.abrir) {
     const v = ops[d.abrir].loc;
     ui.vista = 'op'; ui.id = d.abrir; ui.hoja = null;
-    ui.pestana = v.Etapa === 'EnOperacion' ? 'parte' : v.Etapa === 'Cierre' ? (firmada(v.Encuesta) ? 'final' : 'encuesta') : inicioCompleto(v.InicioOperativo) ? 'inicial' : 'inicio';
+    // El que llega (el primero o un relevo) empieza por su inicio operativo.
+    ui.pestana = v.Etapa === 'Cierre' ? (firmada(v.Encuesta) ? 'final' : 'encuesta') : !inicioCompleto(miInicio(v)) ? 'inicio' : v.Etapa === 'EnOperacion' ? 'parte' : 'inicial';
     pintar(); window.scrollTo(0, 0); return;
   }
   if (d.hoja) { ui.hoja = Number(d.hoja); pintar(); return; }
   if (d.ctl) {
-    cambio(v => { const e = v.InicioOperativo; e.Controles[d.ctl] = e.Controles[d.ctl] === d.val ? undefined : d.val; if (!e.Controles[d.ctl]) delete e.Controles[d.ctl]; completarInicio(e); });
+    cambio(v => { const e = tomarMiInicio(v); e.Controles[d.ctl] = e.Controles[d.ctl] === d.val ? undefined : d.val; if (!e.Controles[d.ctl]) delete e.Controles[d.ctl]; completarInicio(e); });
     pintar(); return;
   }
   if (d.todos) {
     const [lista, si] = GRUPOS_INICIO[d.todos];
-    cambio(v => { const e = v.InicioOperativo; lista.forEach(k => { if (!e.Controles[k]) e.Controles[k] = si; }); completarInicio(e); });
+    cambio(v => { const e = tomarMiInicio(v); lista.forEach(k => { if (!e.Controles[k]) e.Controles[k] = si; }); completarInicio(e); });
     pintar(); return;
   }
   if (d.res) {
