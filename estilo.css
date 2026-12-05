@@ -106,3 +106,5 @@ textarea { field-sizing: content; min-height: 3.2em; }
 .sino button { min-width: 74px; font-weight: 600; }
 .sino button.si { background: var(--verde); border-color: var(--verde); color: #fff; }
 .sino button.no { background: var(--rojo); border-color: var(--rojo); color: #fff; }
+fieldset { border: 0; padding: 0; margin: 0; min-width: 0; }
+fieldset.solo-lectura { opacity: .8; }

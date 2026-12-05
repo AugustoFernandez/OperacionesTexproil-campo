@@ -350,7 +350,7 @@ function vistaLista() {
     const t = (v.Pozo + ' ' + v.Cliente + ' ' + v.Yacimiento + ' ' + v.Equipo + ' ' + v.Preparacion.Operador).toLowerCase();
     return t.indexOf(ui.filtro.toLowerCase()) >= 0;
   });
-  const mio = v => igual(v.Preparacion.Operador, ses.nombre) || igual(v.ChecklistFinal.Operador, ses.nombre);
+  const mio = v => igual(v.Preparacion.Operador, ses.nombre) || igual(v.ChecklistFinal.Operador, ses.nombre) || v.Partes.some(p => igual(p.Operador, ses.nombre));
   lista.sort((a, b) => (mio(b) - mio(a)) || String(b.Preparacion.Fecha || '').localeCompare(String(a.Preparacion.Fecha || '')));
   let s = '<div class="cabecera"><h2>Operaciones en curso</h2><button class="primario" data-accion="actualizar"' + (sincronizando ? ' disabled' : '') + '>⟳ Actualizar</button></div>';
   s += '<input class="buscar" id="filtro" placeholder="Buscar pozo, cliente, equipo…" value="' + esc(ui.filtro) + '">';
@@ -510,9 +510,19 @@ function vistaParte(o) {
   const v = o.loc;
   const p = hojaActual(v);
   if (!p) return '<section class="tarjeta"><p>Todavía no hay parte operativo para esta operación.</p><button class="primario grande" data-accion="nuevaHoja">Empezar el parte (hoja 1)</button></section>';
-  let s = '<div class="hojas">' + v.Partes.map(x => '<button class="' + (x.Hoja === p.Hoja ? 'activa' : '') + '" data-hoja="' + x.Hoja + '">Hoja ' + x.Hoja + (firmada(x) ? ' ✓' : '') + '</button>').join('') +
+  // Relevos: cada operador hace su hoja (hoja 1 el primero, hoja 2 el que lo releva…). La hoja firmada por otro operador queda de sólo lectura.
+  const nombreCorto = n => String(n || '').trim().split(/\s+/)[0];
+  let s = '<div class="hojas">' + v.Partes.map(x => '<button class="' + (x.Hoja === p.Hoja ? 'activa' : '') + '" data-hoja="' + x.Hoja + '">Hoja ' + x.Hoja +
+    (x.Operador ? ' · ' + esc(nombreCorto(x.Operador)) : '') + (firmada(x) ? ' ✓' : '') + '</button>').join('') +
     '<button data-accion="nuevaHoja">+ Nueva hoja</button></div>';
-  s += '<section class="tarjeta"><div class="fila3"><label>Certificado N°<input data-pt="Certificado" value="' + esc(p.Certificado) + '"></label>' +
+  const ultima = v.Partes[v.Partes.length - 1];
+  if (firmada(ultima) && ultima.Operador && !igual(ultima.Operador, ses.nombre))
+    s += '<div class="paso"><span>La hoja ' + ultima.Hoja + ' la firmó <b>' + esc(ultima.Operador) + '</b>. Si lo relevás, seguí en tu propia hoja.</span>' +
+      '<button class="primario" data-accion="nuevaHoja">Empezar mi hoja (hoja ' + (ultima.Hoja + 1) + ')</button></div>';
+  const bloqueada = firmada(p) && p.Operador && !igual(p.Operador, ses.nombre);
+  const abrir = bloqueada ? '<fieldset class="solo-lectura" disabled>' : '<fieldset>';
+  if (bloqueada) s += '<p class="alerta suave">Hoja ' + p.Hoja + ' de ' + esc(p.Operador) + ', firmada: sólo lectura.</p>';
+  s += abrir + '<section class="tarjeta"><div class="fila3"><label>Certificado N°<input data-pt="Certificado" value="' + esc(p.Certificado) + '"></label>' +
     '<label>Nivel (m)<input type="number" inputmode="decimal" step="any" data-pt="NivelM" data-num="1" value="' + esc(numVal(p.NivelM)) + '"></label>' +
     '<label>Empaquetado en BDP<input data-pt="EmpaquetadoBdp" value="' + esc(p.EmpaquetadoBdp) + '" placeholder="ej. 11.000 lbs peso"></label></div></section>';
 
@@ -527,7 +537,7 @@ function vistaParte(o) {
       '<button class="quitar" data-quitarpr="' + n + '">Quitar</button></div></section>';
   });
   s += '<datalist id="tiposPrueba">' + TIPOS_PRUEBA.map(t => '<option value="' + esc(t) + '">').join('') + '</datalist>';
-  s += '<button data-accion="agregarPrueba">+ Agregar prueba</button>';
+  s += '<button data-accion="agregarPrueba">+ Agregar prueba</button></fieldset>';
 
   s += '<h3>Herramientas y pinado</h3><section class="tarjeta">';
   v.Items.forEach(it => {
@@ -537,10 +547,10 @@ function vistaParte(o) {
   if (!v.Items.length) s += '<p class="ayuda">La sarta no tiene herramientas de Texproil.</p>';
   s += '<p class="ayuda">El pinado es el mismo en todas las hojas. Los N° de serie se cargan en el checklist.</p></section>';
 
-  s += '<h3>Parte operativo</h3>';
-  let ultima = '';
+  s += abrir + '<h3>Parte operativo</h3>';
+  let ultimaFecha = '';
   p.Renglones.forEach((r, n) => {
-    const nuevoDia = r.Fecha && r.Fecha !== ultima; ultima = r.Fecha || ultima;
+    const nuevoDia = r.Fecha && r.Fecha !== ultimaFecha; ultimaFecha = r.Fecha || ultimaFecha;
     s += '<section class="renglon' + (nuevoDia && n ? ' dia' : '') + '"><div class="fila-rg"><input type="date" data-rg="' + n + '" data-k="Fecha" value="' + esc(r.Fecha || '') + '">' +
       '<input type="time" data-rg="' + n + '" data-k="Hora" value="' + esc(r.Hora) + '">' +
       '<button class="quitar" data-quitarrg="' + n + '">Quitar</button></div>' +
@@ -555,7 +565,7 @@ function vistaParte(o) {
     '<label>Representante del cliente<input data-pt="RepresentanteCliente" value="' + esc(p.RepresentanteCliente) + '"></label></div>' +
     '<div class="firmas">' + cajaFirma('parte|FirmaOperador', p.FirmaOperador, 'Firma operador', p.Operador) +
     cajaFirma('parte|FirmaCliente', p.FirmaCliente, 'Firma representante cliente', p.RepresentanteCliente) + '</div>' +
-    '<p class="ayuda">Con la firma se arma el PDF de esta hoja en Drive. Si corregís algo después, se vuelve a armar.</p></section>';
+    '<p class="ayuda">Con la firma se arma el PDF de esta hoja en Drive. Si corregís algo después, se vuelve a armar.</p></section></fieldset>';
   return s;
 }
 
@@ -789,7 +799,8 @@ const acciones = {
     if (sinSerie && !confirm(sinSerie + ' herramienta(s) que se utilizan no tienen N° de serie. ¿Terminar igual?')) return;
     cambio(x => {
       if (!x.ChecklistFinal.Fecha) x.ChecklistFinal.Fecha = hoy();
-      if (!x.ChecklistFinal.Operador) x.ChecklistFinal.Operador = x.Preparacion.Operador || ses.nombre;
+      // El checklist final lo hace el último operador (el que termina), aunque haya empezado otro.
+      if (!x.ChecklistFinal.Operador) x.ChecklistFinal.Operador = ses.nombre;
       x.Etapa = 'Cierre'; x.FechaEtapa = x.ChecklistFinal.Fecha;
     });
     pintar(); window.scrollTo(0, 0);
@@ -802,7 +813,7 @@ const acciones = {
       const ant = v.Partes[v.Partes.length - 1];
       hoja = ant ? ant.Hoja + 1 : 1;
       v.Partes.push({ Hoja: hoja, Certificado: ant ? ant.Certificado : '', NivelM: null, Pruebas: [], EmpaquetadoBdp: '', Renglones: [], Observaciones: '',
-        Operador: (ant && ant.Operador) || ses.nombre, RepresentanteCliente: ant ? ant.RepresentanteCliente : '', FirmaOperador: '', FirmaCliente: '' });
+        Operador: ses.nombre, RepresentanteCliente: ant ? ant.RepresentanteCliente : '', FirmaOperador: '', FirmaCliente: '' });
     });
     ui.hoja = hoja; pintar();
   },
