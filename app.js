@@ -455,7 +455,9 @@ function vistaOperacion(o) {
     dato('Despachado por', p.Toolman) + dato('Fecha despacho', fechaVer(p.Fecha)) + '</div>';
   if (o.error) s += '<div class="alerta">No se pudo subir: ' + esc(o.error) + '<div class="botones"><button data-accion="reintentar">Reintentar</button><button data-accion="descartar">Descartar lo mío y bajar lo de la oficina</button></div></div>';
   else if (o.fuera) s += '<div class="alerta">La oficina ya la cerró o la sacó. Lo cargado acá sigue guardado; avisá a la oficina.<div class="botones"><button data-accion="descartar">Sacarla de la tablet</button></div></div>';
-  if (o.noAplicados && o.noAplicados.length) s += '<div class="alerta suave">La oficina cambió la sarta: no se pudo cargar ' + esc(o.noAplicados.join(', ')) + '.</div>';
+  const noHojas = (o.noAplicados || []).filter(x => /^hoja /.test(x)), noSarta = (o.noAplicados || []).filter(x => !/^hoja /.test(x));
+  if (noSarta.length) s += '<div class="alerta suave">La oficina cambió la sarta: no se pudo cargar ' + esc(noSarta.join(', ')) + '.</div>';
+  if (noHojas.length) s += '<div class="alerta suave">No se guardó: ' + esc(noHojas.join(', ')) + '.</div>';
   if (o.subido && !pendiente(o)) s += '<div class="ok-sub">Subido a las ' + horaVer(o.subido) + (o.pdfs && o.pdfs.length ? ' · PDF en Drive: ' + esc(o.pdfs.join(', ')) : '') + '</div>';
   s += '</section>';
 
@@ -625,6 +627,9 @@ const TIPOS_PRUEBA = ['Prueba de casing', 'Directa acero', 'Directa ERFV', 'EC a
 const ahoraHora = () => { const d = new Date(); return dos(d.getHours()) + ':' + dos(d.getMinutes()); };
 const numVal = v => (v === null || v === undefined ? '' : String(v));
 
+/** Hoja de otro operador (por usuario; las de antes, por nombre): se ve pero no se cambia, firmada o no. */
+const hojaDeOtro = p => !!p && (p.Usuario ? p.Usuario !== ses.usuario : !!(p.Operador && !igual(p.Operador, ses.nombre)));
+
 function hojaActual(v) {
   if (!v.Partes.length) return null;
   let p = v.Partes.find(x => x.Hoja === ui.hoja);
@@ -648,15 +653,15 @@ function vistaParte(o) {
     (x.Operador ? ' · ' + esc(nombreCorto(x.Operador)) : '') + (firmada(x) ? ' ✓' : '') + '</button>').join('') +
     '<button data-accion="nuevaHoja">+ Nueva hoja</button></div>';
   const ultima = v.Partes[v.Partes.length - 1];
-  if (firmada(ultima) && ultima.Operador && !igual(ultima.Operador, ses.nombre))
-    s += '<div class="paso"><span>La hoja ' + ultima.Hoja + ' la firmó <b>' + esc(ultima.Operador) + '</b>. Si lo relevás, seguí en tu propia hoja.</span>' +
+  if (hojaDeOtro(ultima))
+    s += '<div class="paso"><span>La hoja ' + ultima.Hoja + ' es de <b>' + esc(ultima.Operador || 'otro operador') + '</b>' + (firmada(ultima) ? ' (firmada)' : '') + '. Si lo relevás, seguí en tu propia hoja.</span>' +
       '<button class="primario" data-accion="nuevaHoja">Empezar mi hoja (hoja ' + (ultima.Hoja + 1) + ')</button></div>';
-  const bloqueada = firmada(p) && p.Operador && !igual(p.Operador, ses.nombre);
+  const bloqueada = hojaDeOtro(p);
   // Se borra sólo la última hoja (así no quedan huecos en la numeración) y sólo la propia.
-  if (p === ultima && (!p.Operador || igual(p.Operador, ses.nombre)))
+  if (p === ultima && !hojaDeOtro(p))
     s += '<div class="fila-borrar"><button class="quitar" data-accion="borrarHoja">Borrar hoja ' + p.Hoja + '</button></div>';
   const abrir = bloqueada ? '<fieldset class="solo-lectura" disabled>' : '<fieldset>';
-  if (bloqueada) s += '<p class="alerta suave">Hoja ' + p.Hoja + ' de ' + esc(p.Operador) + ', firmada: sólo lectura.</p>';
+  if (bloqueada) s += '<p class="alerta suave">Hoja ' + p.Hoja + ' de ' + esc(p.Operador || 'otro operador') + (firmada(p) ? ', firmada' : '') + ': sólo lectura. Cada operador carga su propia hoja.</p>';
   s += abrir + '<section class="tarjeta"><div class="fila3"><label>Certificado N°<input data-pt="Certificado" value="' + esc(p.Certificado) + '"></label>' +
     '<label>Nivel (m)<input type="number" inputmode="decimal" step="any" data-pt="NivelM" data-num="1" value="' + esc(numVal(p.NivelM)) + '"></label>' +
     '<label>Empaquetado en BDP<input data-pt="EmpaquetadoBdp" value="' + esc(p.EmpaquetadoBdp) + '" placeholder="ej. 11.000 lbs peso"></label></div></section>';
@@ -983,7 +988,7 @@ const acciones = {
       const ant = v.Partes[v.Partes.length - 1];
       hoja = ant ? ant.Hoja + 1 : 1;
       v.Partes.push({ Hoja: hoja, Certificado: ant ? ant.Certificado : '', NivelM: null, Pruebas: [], EmpaquetadoBdp: '', Renglones: [], Observaciones: '',
-        Operador: ses.nombre, RepresentanteCliente: ant ? ant.RepresentanteCliente : '', FirmaOperador: '', FirmaCliente: '' });
+        Operador: ses.nombre, Usuario: ses.usuario, RepresentanteCliente: ant ? ant.RepresentanteCliente : '', FirmaOperador: '', FirmaCliente: '' });
     });
     ui.hoja = hoja; pintar();
   },
