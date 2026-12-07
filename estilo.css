@@ -108,3 +108,4 @@ textarea { field-sizing: content; min-height: 3.2em; }
 .sino button.no { background: var(--rojo); border-color: var(--rojo); color: #fff; }
 fieldset { border: 0; padding: 0; margin: 0; min-width: 0; }
 fieldset.solo-lectura { opacity: .8; }
+.fila-borrar { display: flex; justify-content: flex-end; margin: -4px 0 8px; }

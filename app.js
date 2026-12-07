@@ -162,6 +162,9 @@ function diferencias(ref, loc) {
   const pdf = [];
   const partes = loc.Partes.filter(p => { const r = ref.Partes.find(x => x.Hoja === p.Hoja); return !r || canon(r) !== canon(p); });
   if (partes.length) c.partes = clonar(partes);
+  // Hojas que estaban y ya no: se borraron en la tablet.
+  const borradas = ref.Partes.filter(r => !loc.Partes.some(p => p.Hoja === r.Hoja)).map(r => r.Hoja);
+  if (borradas.length) c.borrarHojas = borradas;
   partes.forEach(p => { if (firmada(p)) pdf.push('parte:' + p.Hoja); });
   if (tocaPartes) loc.Partes.forEach(p => { if (firmada(p) && pdf.indexOf('parte:' + p.Hoja) < 0) pdf.push('parte:' + p.Hoja); });
   // Sólo el inicio de este operador: los de los otros los cargan ellos en su tablet.
@@ -197,6 +200,7 @@ function aplicar(vista, c) {
   if (c.preparacion) Object.assign(v.Preparacion, c.preparacion);
   if (c.checklistFinal) Object.assign(v.ChecklistFinal, c.checklistFinal);
   if (c.etapa) { v.Etapa = c.etapa; v.FechaEtapa = c.fecha; if (c.inicio) v.FechaInicio = c.inicio; }
+  (c.borrarHojas || []).forEach(h => { v.Partes = v.Partes.filter(x => x.Hoja !== h); });
   (c.partes || []).forEach(p => {
     const n = v.Partes.findIndex(x => x.Hoja === p.Hoja);
     if (n >= 0) v.Partes[n] = clonar(p); else v.Partes.push(clonar(p));
@@ -648,6 +652,9 @@ function vistaParte(o) {
     s += '<div class="paso"><span>La hoja ' + ultima.Hoja + ' la firmó <b>' + esc(ultima.Operador) + '</b>. Si lo relevás, seguí en tu propia hoja.</span>' +
       '<button class="primario" data-accion="nuevaHoja">Empezar mi hoja (hoja ' + (ultima.Hoja + 1) + ')</button></div>';
   const bloqueada = firmada(p) && p.Operador && !igual(p.Operador, ses.nombre);
+  // Se borra sólo la última hoja (así no quedan huecos en la numeración) y sólo la propia.
+  if (p === ultima && (!p.Operador || igual(p.Operador, ses.nombre)))
+    s += '<div class="fila-borrar"><button class="quitar" data-accion="borrarHoja">Borrar hoja ' + p.Hoja + '</button></div>';
   const abrir = bloqueada ? '<fieldset class="solo-lectura" disabled>' : '<fieldset>';
   if (bloqueada) s += '<p class="alerta suave">Hoja ' + p.Hoja + ' de ' + esc(p.Operador) + ', firmada: sólo lectura.</p>';
   s += abrir + '<section class="tarjeta"><div class="fila3"><label>Certificado N°<input data-pt="Certificado" value="' + esc(p.Certificado) + '"></label>' +
@@ -955,6 +962,20 @@ const acciones = {
     pintar(); window.scrollTo(0, 0);
     avisar(navigator.onLine ? 'Checklist final terminado: se sube y se arma el PDF.' : 'Checklist final terminado y guardado en la tablet. Se sube cuando haya señal.');
     if (navigator.onLine) sincronizar(false);
+  },
+  borrarHoja() {
+    const o = opActual(); if (!o) return;
+    const p = hojaActual(o.loc); if (!p) return;
+    const hay = p.Renglones.some(r => String(r.Descripcion || '').trim()) || p.Pruebas.length || String(p.Observaciones || '').trim();
+    const msj = '¿Borrar la hoja ' + p.Hoja + ' del parte?' + (hay ? '\n\nTiene cosas cargadas: se pierden.' : '') +
+      (firmada(p) ? '\n\nEstá firmada: el PDF que ya se armó queda en Drive.' : '');
+    if (!confirm(msj)) return;
+    const hoja = p.Hoja;
+    cambio(v => { v.Partes = v.Partes.filter(x => x.Hoja !== hoja); });
+    o.pdfFallidos = (o.pdfFallidos || []).filter(d => d !== 'parte:' + hoja);
+    guardarOps();
+    ui.hoja = hoja - 1; pintar();
+    avisar('Hoja ' + hoja + ' borrada.');
   },
   nuevaHoja() {
     let hoja = 1;
