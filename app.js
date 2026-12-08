@@ -6,7 +6,7 @@
  * Cuando hay señal: sube sólo lo que cambió y el servidor arma los PDF en Drive.
  * La dirección del servidor no está en este código: se carga una vez por tablet (link con #s=… o a mano).
  */
-const VERSION_APP = '1.1';
+const VERSION_APP = '1.2';
 const CAMPOS_ITEM = ['NumeroSerie', 'NotaSerie', 'Pinado', 'Carga', 'Utiliza', 'Regresa'];
 const CAMPOS_BACKUP = ['Descripcion', 'NumeroProducto', 'NumeroSerie', 'Nota', 'Carga', 'Utiliza', 'Regresa'];
 const CAMPOS_FINAL = ['Utiliza', 'Regresa'];
@@ -481,8 +481,8 @@ function vistaOperacion(o) {
   const conDiseno = hayDiseno(v);
   if (!conDiseno && ui.pestana === 'diseno') ui.pestana = 'inicial';
   s += '<div class="pestanas">' + pest('inicio', pestInicio) + (servicio ? '' : pest('inicial', 'Checklist inicial')) +
-    (conDiseno ? pest('diseno', 'Diseño final' + (firmada(v.DisenoFinal) ? ' ✓' : '')) : '') + pest('parte', 'Parte') +
-    (servicio ? '' : pest('final', 'Checklist final')) + pest('encuesta', 'Encuesta') + (servicio ? pest('final', 'Terminar') : '') + '</div>';
+    pest('parte', 'Parte') + (servicio ? '' : pest('final', 'Checklist final')) + pest('encuesta', 'Encuesta') +
+    (conDiseno ? pest('diseno', 'Diseño final' + (firmada(v.DisenoFinal) ? ' ✓' : '')) : '') + (servicio ? pest('final', 'Terminar') : '') + '</div>';
   if (ui.pestana === 'inicio') return s + vistaInicio(o) + pieSubir();
   if (servicio && ui.pestana === 'final') return s + vistaTerminarServicio(v) + pieSubir();
   if (ui.pestana === 'parte') return s + vistaParte(o) + pieSubir();
