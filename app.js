@@ -92,6 +92,8 @@ function normalizar(v) {
   }
   delete v.InicioOperativo;
   v.Inicios.forEach(e => { if (!e.Controles || Array.isArray(e.Controles)) e.Controles = {}; });
+  if (v.DisenoFinal === undefined) v.DisenoFinal = null;
+  if (v.Esquema === undefined) v.Esquema = null;
   return v;
 }
 
@@ -174,6 +176,8 @@ function diferencias(ref, loc) {
     if (inicioCompleto(mioL)) pdf.push('inicio:' + ses.usuario);
   }
   if (canon(loc.Encuesta) !== canon(ref.Encuesta)) { c.encuesta = clonar(loc.Encuesta); if (firmada(loc.Encuesta)) pdf.push('encuesta'); }
+  // Diseño final: entero (null = volver al del programa). Firmado, se arma el PDF con el dibujo.
+  if (canon(loc.DisenoFinal) !== canon(ref.DisenoFinal)) { c.disenoFinal = clonar(loc.DisenoFinal); if (firmada(loc.DisenoFinal)) pdf.push('diseno'); }
   const hay = Object.keys(c).length > 0;
   // Un servicio sin herramientas no tiene checklist: no se arman esos PDF.
   if (!esServicio(loc)) {
@@ -207,6 +211,7 @@ function aplicar(vista, c) {
   });
   v.Partes.sort((a, b) => a.Hoja - b.Hoja);
   if (c.encuesta) v.Encuesta = clonar(c.encuesta);
+  if ('disenoFinal' in c) v.DisenoFinal = clonar(c.disenoFinal);
   (c.inicios || []).forEach(e => {
     const n = v.Inicios.findIndex(x => (x.Usuario && x.Usuario === e.Usuario) || (!x.Usuario && igual(x.Operador, e.Operador)));
     if (n >= 0) v.Inicios[n] = clonar(e); else v.Inicios.push(clonar(e));
@@ -249,7 +254,12 @@ async function subir() {
     let r;
     try {
       const pdf = dif.pdf.concat((o.pdfFallidos || []).filter(d => dif.pdf.indexOf(d) < 0));
-      r = await llamar('guardarCampo', { id: id, cambios: dif.cambios, pdf: pdf });
+      const datos = { id: id, cambios: dif.cambios, pdf: pdf };
+      // El PDF del diseño final lleva el dibujo del esquema: lo arma la tablet (el mismo que el del programa).
+      if (pdf.indexOf('diseno') >= 0 && enviado.Esquema) {
+        try { datos.imagenDiseno = await Esquema.png(dibujoDiseno(enviado)); } catch (x) { /* sin dibujo: el servidor avisa y se reintenta */ }
+      }
+      r = await llamar('guardarCampo', datos);
     } catch (x) {
       if (x.codigo === 'RED') return false;
       if (x.codigo === 'SESION') throw x;
@@ -432,7 +442,8 @@ function vistaLista() {
       (faltan ? '<span class="chip">' + faltan + ' sin N° de serie</span>' : '') +
       (inicioCompleto(miInicio(v)) ? '<span class="chip ok">Inicio ✓</span>' : '') +
       (v.Partes.length ? '<span class="chip">Parte: ' + v.Partes.length + (v.Partes.length > 1 ? ' hojas' : ' hoja') + '</span>' : '') +
-      (firmada(v.Encuesta) ? '<span class="chip ok">Encuesta firmada</span>' : '') + '</div></button>';
+      (firmada(v.Encuesta) ? '<span class="chip ok">Encuesta firmada</span>' : '') +
+      (firmada(v.DisenoFinal) ? '<span class="chip ok">Diseño final firmado</span>' : '') + '</div></button>';
   });
   return s;
 }
@@ -466,12 +477,16 @@ function vistaOperacion(o) {
   // Servicio sin herramientas: no hay checklist; "Terminar" cierra la parte de campo.
   const servicio = esServicio(v);
   if (servicio && ui.pestana === 'inicial') ui.pestana = 'parte';
-  s += '<div class="pestanas">' + pest('inicio', pestInicio) + (servicio ? '' : pest('inicial', 'Checklist inicial')) + pest('parte', 'Parte') +
+  const conDiseno = hayDiseno(v);
+  if (!conDiseno && ui.pestana === 'diseno') ui.pestana = 'inicial';
+  s += '<div class="pestanas">' + pest('inicio', pestInicio) + (servicio ? '' : pest('inicial', 'Checklist inicial')) +
+    (conDiseno ? pest('diseno', 'Diseño final' + (firmada(v.DisenoFinal) ? ' ✓' : '')) : '') + pest('parte', 'Parte') +
     (servicio ? '' : pest('final', 'Checklist final')) + pest('encuesta', 'Encuesta') + (servicio ? pest('final', 'Terminar') : '') + '</div>';
   if (ui.pestana === 'inicio') return s + vistaInicio(o) + pieSubir();
   if (servicio && ui.pestana === 'final') return s + vistaTerminarServicio(v) + pieSubir();
   if (ui.pestana === 'parte') return s + vistaParte(o) + pieSubir();
   if (ui.pestana === 'encuesta') return s + vistaEncuesta(o) + pieSubir();
+  if (ui.pestana === 'diseno') return s + vistaDiseno(o) + pieSubir();
 
   if (!fin) {
     if (v.Etapa === 'Preparacion') s += '<div class="paso">Al recibir las herramientas, revisá y cargá los N° de serie. <button class="primario" data-accion="empezar">Empezar la operación</button></div>';
@@ -709,6 +724,143 @@ function vistaParte(o) {
   return s;
 }
 
+// ------------------------------------------------------------ diseño final (el esquema como quedó instalado)
+
+const TIPOS_HTA = [['Generico', 'Otra herramienta'], ['Tubing', 'Tubing'], ['Pupjoint', 'Pupjoint / trozo'], ['PackerMecanico', 'Packer mecánico'],
+  ['PackerHidraulico', 'Packer hidráulico'], ['PackerCopa', 'Packer copa'], ['PackerWireline', 'Packer wireline'], ['ConectorOnOff', 'Conector on-off'],
+  ['Niple', 'Niple'], ['ShearOut', 'Shear out'], ['AnclaMecanica', 'Ancla mecánica'], ['AnclaHidraulica', 'Ancla hidráulica'], ['Camisa', 'Camisa'],
+  ['Valvula', 'Válvula'], ['Tapon', 'Tapón / retenedor'], ['Transicion', 'Transición / reducción'], ['Mandril', 'Mandril'],
+  ['GuiaReentrada', 'Guía de reentrada'], ['AccesorioCementacion', 'Accesorio de cementación']];
+const redondear = (x, d) => { const k = Math.pow(10, d === undefined ? 4 : d); return Math.round(x * k) / k; };
+/** Para los cuadros de texto: coma decimal y sin separador de miles (se vuelve a leer con numero()). */
+const editable = x => (x === null || x === undefined || x === '' ? '' : String(redondear(Number(x), 3)).replace('.', ','));
+
+/** Hay diseño final si la operación tiene sarta (o ya se cargó uno). */
+const hayDiseno = v => !!v.Esquema && (v.Esquema.Renglones.length > 0 || !!v.DisenoFinal);
+const renglonesDiseno = v => (v.DisenoFinal ? v.DisenoFinal.Renglones : v.Esquema ? v.Esquema.Renglones : []);
+const referenciaDiseno = v => (v.DisenoFinal ? v.DisenoFinal.ReferenciaInicialM : v.Esquema ? v.Esquema.ReferenciaInicialM : 0);
+
+/** Para editar: el diseño final de la operación o, la primera vez, una copia del esquema del programa. */
+function tomarDiseno(v) {
+  if (!v.DisenoFinal) {
+    v.DisenoFinal = { ReferenciaInicialM: v.Esquema ? v.Esquema.ReferenciaInicialM : 0, Renglones: clonar(v.Esquema ? v.Esquema.Renglones : []),
+      Observaciones: '', Fecha: hoy(), Operador: ses.nombre, Usuario: ses.usuario, RepresentanteCliente: '', FirmaOperador: '', FirmaCliente: '' };
+  }
+  return v.DisenoFinal;
+}
+
+function renglonNuevo() {
+  return { Cantidad: 1, Provision: 'Texproil', Descripcion: '', Color: '', OdMm: null, IdMm: null, LargoM: 0, TipoDibujo: 'Generico',
+    CentroGomasM: null, ProfundidadBaseM: null, Agregado: true };
+}
+
+/** El packer con centro de gomas va en dos renglones: hasta el centro de gomas y «Resto de packer». */
+const packerDividido = r => Esquema.esPacker(r.TipoDibujo) && r.CentroGomasM !== null && r.CentroGomasM !== undefined && Number(r.CentroGomasM) < Number(r.LargoM);
+
+function editarRenglon(d, n, k, resto, valor) {
+  const r = d.Renglones[n];
+  if (!r) return;
+  const dividido = packerDividido(r), largo = Number(r.LargoM) || 0, cg = Number(r.CentroGomasM) || 0;
+  if (k === 'Descripcion') r.Descripcion = valor;
+  else if (k === 'Cantidad') r.Cantidad = Math.max(1, Math.round(numero(valor) || 1));
+  else if (k === 'OdMm' || k === 'IdMm') r[k] = numero(valor);
+  else if (k === 'Largo') {
+    const x = numero(valor) || 0;
+    if (dividido && resto) r.LargoM = redondear(cg + x);
+    else if (dividido) { r.CentroGomasM = x; r.LargoM = redondear(x + largo - cg); }
+    else { r.LargoM = x; if (Esquema.esPacker(r.TipoDibujo)) r.CentroGomasM = redondear(x / 2, 2); }
+  } else if (k === 'Prof') {
+    const x = numero(valor);
+    // En el renglón del packer se escribe la profundidad del centro de gomas; se guarda la de la base.
+    r.ProfundidadBaseM = x === null ? null : dividido && !resto ? redondear(x + largo - cg) : x;
+  } else if (k === 'TipoDibujo') {
+    r.TipoDibujo = valor;
+    if (Esquema.esPacker(valor)) { if (r.CentroGomasM === null || r.CentroGomasM === undefined) r.CentroGomasM = redondear(largo / 2, 2); }
+    else r.CentroGomasM = null;
+    if (r.Agregado) r.Provision = valor === 'Tubing' || valor === 'Pupjoint' ? 'Equipo' : 'Texproil';
+  }
+}
+
+/** El esquema (SVG) del diseño final, o el del programa si todavía no se cambió nada. */
+function dibujoDiseno(v) {
+  const E = v.Esquema, renglones = renglonesDiseno(v);
+  const items = Esquema.calcular(renglones, referenciaDiseno(v));
+  const enc = E.Encabezado.slice();
+  const packers = items.filter(i => Esquema.esPacker(i.r.TipoDibujo));
+  const fij = p => Esquema.formatear(p.centroProf === null ? p.base : p.centroProf, 2) + ' m';
+  if (packers.length === 1) enc.push([packers[0].centroProf === null ? 'Prof. de fijación packer' : 'Prof. packer (centro de gomas)', fij(packers[0])]);
+  else if (packers.length > 1) enc.push(['Prof. de fijación packers', packers.map(p => 'ítem ' + p.numero + ': ' + fij(p)).join('   ·   ')]);
+  return Esquema.generar({ encabezado: enc, items: items, largoBha: Esquema.largoBha(renglones), pintarTexproil: E.PintarTexproil,
+    punzados: E.Punzados, casing: E.Casing, pbd: E.PbdM });
+}
+
+/** Mientras escribe: rehace el dibujo y las profundidades de los otros renglones sin rehacer la pantalla (no pierde el teclado). */
+function refrescarDiseno() {
+  const o = opActual();
+  if (!o || ui.pestana !== 'diseno') return;
+  const v = o.loc;
+  const vista = $('#esqVista');
+  if (vista) vista.innerHTML = dibujoDiseno(v).svg;
+  const items = Esquema.calcular(renglonesDiseno(v), referenciaDiseno(v));
+  document.querySelectorAll('input[data-dk="Prof"]').forEach(inp => {
+    if (inp === document.activeElement) return;
+    const c = items[Number(inp.dataset.dr)];
+    if (!c) return;
+    inp.value = editable(inp.dataset.resto || !packerDividido(c.r) ? c.base : c.centroProf);
+  });
+  const bha = $('#esqBha');
+  if (bha) bha.textContent = Esquema.formatear(Esquema.largoBha(renglonesDiseno(v)), 2);
+}
+
+function vistaDiseno(o) {
+  const v = o.loc, d = v.DisenoFinal;
+  const items = Esquema.calcular(renglonesDiseno(v), referenciaDiseno(v));
+  let s = '<section class="tarjeta"><p class="ayuda">Es el esquema que se le mandó al cliente. Corregí lo que cambió en el pozo: largos, profundidades y descripciones; ' +
+    'con <b>＋</b> agregás una fila debajo (elegí qué herramienta es, para que se dibuje). La profundidad se calcula sola con los largos; si escribís una, ' +
+    'queda fija y las de abajo siguen desde ahí (<b>↺</b> la vuelve a calcular). Al final firman el operador y el representante del cliente y se arma el PDF.</p>' +
+    '<div class="op-pie">' + (d ? '<span class="chip pend">Modificado en la tablet</span>' : '<span class="chip ok">Igual al programa</span>') +
+    (firmada(d) ? '<span class="chip ok">Firmado</span>' : '') +
+    (d ? '<button class="quitar" data-accion="volverAlPrograma">Volver al diseño del programa</button>' : '') + '</div></section>';
+
+  const celda = (n, k, valor, attrs) => '<input data-dr="' + n + '" data-dk="' + k + '"' + (attrs || '') + ' value="' + esc(valor) + '">';
+  const num = (n, k, valor, extra) => celda(n, k, valor, ' inputmode="decimal" autocomplete="off"' + (extra || ''));
+  let t = '<div class="tabla-diseno"><table><colgroup><col class="c-n"><col class="c-cant"><col><col class="c-mm"><col class="c-mm"><col class="c-m"><col class="c-prof"><col class="c-tipo"><col class="c-acc"></colgroup><thead><tr><th>Ítem</th><th>Cant.</th><th>Descripción</th><th>OD (mm)</th><th>ID (mm)</th><th>Largo (m)</th><th>Prof. base (m)</th><th>Tipo</th><th></th></tr></thead><tbody>' +
+    '<tr class="agregar"><td colspan="9"><button data-drnueva="0">＋ Fila arriba de todo</button></td></tr>';
+  items.forEach((c, n) => {
+    const r = c.r, color = Esquema.colorDe(r, v.Esquema.PintarTexproil);
+    const fondo = color ? ' style="background:#' + color + '33"' : '';
+    const manual = r.ProfundidadBaseM !== null && r.ProfundidadBaseM !== undefined;
+    const tipo = r.Agregado ? '<select data-dr="' + n + '" data-dk="TipoDibujo">' + TIPOS_HTA.map(([k, et]) => '<option value="' + k + '"' + (k === r.TipoDibujo ? ' selected' : '') + '>' + esc(et) + '</option>').join('') + '</select>'
+      : '<span class="tipo">' + esc((TIPOS_HTA.find(x => x[0] === r.TipoDibujo) || ['', ''])[1]) + '</span>';
+    const auto = manual ? '<button class="auto" data-drauto="' + n + '" title="Volver a calcularla con los largos">↺</button>' : '';
+    const acciones = '<td class="acc"><button data-drnueva="' + (n + 1) + '" title="Agregar una fila debajo">＋</button><button class="quitar" data-drquitar="' + n + '" title="Quitar">✕</button></td>';
+    const dividido = packerDividido(r);
+    t += '<tr class="' + (r.Agregado ? 'nueva' : '') + '"><td class="n"' + fondo + '>' + c.numero + '</td><td>' + num(n, 'Cantidad', r.Cantidad, ' class="corto"') + '</td>' +
+      '<td' + fondo + '>' + celda(n, 'Descripcion', r.Descripcion, ' placeholder="Descripción"') + '</td>' +
+      '<td>' + num(n, 'OdMm', editable(r.OdMm), ' class="corto"') + '</td><td>' + num(n, 'IdMm', editable(r.IdMm), ' class="corto"') + '</td>' +
+      '<td>' + num(n, 'Largo', editable(dividido ? r.CentroGomasM : r.LargoM)) + '</td>' +
+      '<td class="prof">' + num(n, 'Prof', editable(dividido ? c.centroProf : c.base), manual ? ' class="manual"' : '') + (dividido ? '' : auto) + '</td>' +
+      '<td>' + tipo + '</td>' + acciones + '</tr>';
+    if (dividido)
+      t += '<tr class="resto' + (r.Agregado ? ' nueva' : '') + '"><td' + fondo + '></td><td></td><td' + fondo + '><i>Resto de packer</i></td><td></td><td></td>' +
+        '<td>' + num(n, 'Largo', editable(redondear(Number(r.LargoM) - Number(r.CentroGomasM))), ' data-resto="1"') + '</td>' +
+        '<td class="prof">' + num(n, 'Prof', editable(c.base), ' data-resto="1"' + (manual ? ' class="manual"' : '')) + auto + '</td><td></td><td></td></tr>';
+  });
+  t += '</tbody></table></div><p class="ayuda">Largo total BHA (sin tubería): <b id="esqBha">' + Esquema.formatear(Esquema.largoBha(renglonesDiseno(v)), 2) + '</b> m</p>';
+  s += '<h3>Diseño final</h3><section class="tarjeta">' + t + '</section>';
+
+  s += '<h3>Así queda el esquema</h3><section class="tarjeta"><div id="esqVista" class="esquema-vista">' + dibujoDiseno(v).svg + '</div></section>';
+
+  const x = d || { Observaciones: '', Operador: '', RepresentanteCliente: '', FirmaOperador: '', FirmaCliente: '' };
+  s += '<section class="tarjeta"><label>Observaciones<textarea rows="2" data-df="Observaciones">' + esc(x.Observaciones) + '</textarea></label>' +
+    '<div class="fila2"><label>Operador<input data-df="Operador" value="' + esc(x.Operador) + '" placeholder="' + esc(ses.nombre) + '"></label>' +
+    '<label>Representante del cliente<input data-df="RepresentanteCliente" value="' + esc(x.RepresentanteCliente) + '"></label></div>' +
+    '<div class="firmas">' + cajaFirma('diseno|FirmaOperador', x.FirmaOperador, 'Firma operador', x.Operador) +
+    cajaFirma('diseno|FirmaCliente', x.FirmaCliente, 'Firma representante cliente', x.RepresentanteCliente) + '</div>' +
+    '<p class="ayuda">Con la firma se arma el PDF del diseño final en Drive. Si corregís algo después, se vuelve a armar.</p></section>';
+  return s;
+}
+
 // ------------------------------------------------------------ encuesta de satisfacción (PEO-001-F6)
 
 const ITEMS_ENCUESTA = [['Informes', 'Informes técnicos entregados al cliente'],
@@ -799,6 +951,8 @@ document.addEventListener('input', e => {
   else if (d.rg !== undefined) cambio(v => { const p = hojaActual(v); const r = p && p.Renglones[Number(d.rg)]; if (r) r[d.k] = d.k === 'Fecha' ? (el.value || null) : el.value; });
   else if (d.io) cambio(v => { const e = tomarMiInicio(v); e[d.io] = d.io === 'Fecha' ? (el.value || null) : el.value; if (d.io !== 'Operador' && d.io !== 'Fecha') completarInicio(e); });
   else if (d.en) cambio(v => { v.Encuesta[d.en] = d.en === 'Fecha' ? (el.value || null) : el.value; });
+  else if (d.dr !== undefined) { cambio(v => editarRenglon(tomarDiseno(v), Number(d.dr), d.dk, !!d.resto, el.value)); if (d.dk === 'TipoDibujo') pintar(); else refrescarDiseno(); }
+  else if (d.df) { cambio(v => { tomarDiseno(v)[d.df] = el.value; }); }
   else if (d.p) cambio(v => { v.Preparacion[d.p] = el.value; });
   else if (d.dt) cambio(v => { v[d.dt] = el.value; });
   else if (d.cf) cambio(v => { v.ChecklistFinal[d.cf] = el.value; });
@@ -858,19 +1012,19 @@ function clic(b) {
   if (d.cal) { cambio(v => { v.Encuesta[d.cal] = v.Encuesta[d.cal] === d.val ? '' : d.val; if (!v.Encuesta.Fecha) v.Encuesta.Fecha = hoy(); }); pintar(); return; }
   if (d.firma || d.quitarfirma) {
     const [doc, campo] = (d.firma || d.quitarfirma).split('|');
-    const destino = v => (doc === 'parte' ? hojaActual(v) : v.Encuesta);
+    const destino = v => (doc === 'parte' ? hojaActual(v) : doc === 'diseno' ? tomarDiseno(v) : v.Encuesta);
     if (d.quitarfirma) {
       if (!confirm('¿Quitar esta firma?')) return;
       cambio(v => { const x = destino(v); if (x) x[campo] = ''; }); pintar(); return;
     }
-    const x0 = destino(opActual().loc);
-    const nombre = campo === 'FirmaOperador' ? (x0.Operador || ses.nombre) : (doc === 'parte' ? x0.RepresentanteCliente : x0.Encuestado);
+    const x0 = doc === 'diseno' ? (opActual().loc.DisenoFinal || {}) : destino(opActual().loc);
+    const nombre = campo === 'FirmaOperador' ? (x0.Operador || ses.nombre) : (doc === 'encuesta' ? x0.Encuestado : x0.RepresentanteCliente);
     abrirFirma((campo === 'FirmaOperador' ? 'Firma del operador' : 'Firma del representante del cliente') + (nombre ? ': ' + nombre : ''), url => {
       cambio(v => {
         const x = destino(v); if (!x) return;
         x[campo] = url;
         if (campo === 'FirmaOperador' && !x.Operador) x.Operador = ses.nombre;
-        if (doc === 'encuesta' && !x.Fecha) x.Fecha = hoy();
+        if ((doc === 'encuesta' || doc === 'diseno') && !x.Fecha) x.Fecha = hoy();
       });
       pintar();
       avisar(navigator.onLine ? 'Firma guardada. Se sube y se arma el PDF.' : 'Firma guardada en la tablet. El PDF se arma cuando haya señal.');
@@ -889,6 +1043,20 @@ function clic(b) {
     pintar(); return;
   }
   if (d.quitar) { cambio(v => { const b = buscarBk(v, d.quitar); v.Backup = v.Backup.filter(x => x !== b); }); pintar(); return; }
+  if (d.drnueva !== undefined) {
+    const n = Number(d.drnueva);
+    cambio(v => { tomarDiseno(v).Renglones.splice(n, 0, renglonNuevo()); });
+    pintar();
+    const inp = document.querySelector('input[data-dr="' + n + '"][data-dk="Descripcion"]');
+    if (inp) { inp.focus(); inp.scrollIntoView({ block: 'center' }); }
+    return;
+  }
+  if (d.drquitar !== undefined) {
+    const n = Number(d.drquitar), r = renglonesDiseno(opActual().loc)[n];
+    if (!r || !confirm('¿Quitar «' + (r.Descripcion || 'renglón ' + (n + 1)) + '» del diseño final?')) return;
+    cambio(v => { tomarDiseno(v).Renglones.splice(n, 1); }); pintar(); return;
+  }
+  if (d.drauto !== undefined) { cambio(v => { const r = tomarDiseno(v).Renglones[Number(d.drauto)]; if (r) r.ProfundidadBaseM = null; }); pintar(); return; }
   if (d.accion && acciones[d.accion]) acciones[d.accion](b);
 }
 
@@ -1013,6 +1181,13 @@ const acciones = {
     pintar();
     const ins = document.querySelectorAll('input[data-k="Descripcion"]');
     if (ins.length) ins[ins.length - 1].focus();
+  },
+  volverAlPrograma() {
+    const v = opActual().loc;
+    if (!v.DisenoFinal) return;
+    if (!confirm('Se descartan los cambios del diseño final' + (firmada(v.DisenoFinal) ? ' y las firmas' : '') + ' y vuelve a quedar igual al del programa. ¿Seguro?')) return;
+    cambio(x => { x.DisenoFinal = null; });
+    pintar(); avisar('El diseño final quedó igual al del programa.');
   },
   async reintentar() { const o = opActual(); o.error = ''; guardarOps(); await sincronizar(true); },
   async descartar() {

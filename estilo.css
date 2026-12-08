@@ -109,3 +109,24 @@ textarea { field-sizing: content; min-height: 3.2em; }
 fieldset { border: 0; padding: 0; margin: 0; min-width: 0; }
 fieldset.solo-lectura { opacity: .8; }
 .fila-borrar { display: flex; justify-content: flex-end; margin: -4px 0 8px; }
+/* Diseño final: la tabla editable y el esquema */
+.tabla-diseno { overflow-x: auto; }
+.tabla-diseno table { width: 100%; border-collapse: collapse; min-width: 900px; table-layout: fixed; }
+.tabla-diseno col.c-n { width: 44px; } .tabla-diseno col.c-cant { width: 64px; } .tabla-diseno col.c-mm { width: 78px; }
+.tabla-diseno col.c-m { width: 92px; } .tabla-diseno col.c-prof { width: 130px; } .tabla-diseno col.c-tipo { width: 120px; } .tabla-diseno col.c-acc { width: 88px; }
+.tabla-diseno th { background: var(--salmon); font-size: 13px; padding: 6px 4px; border: 1px solid #e3a28c; }
+.tabla-diseno td { border: 1px solid var(--linea); padding: 3px; vertical-align: middle; }
+.tabla-diseno td.n { text-align: center; font-weight: 700; }
+.tabla-diseno input, .tabla-diseno select { width: 100%; display: inline-block; vertical-align: middle; padding: 7px 6px; font-size: 15px; margin: 0; }
+.tabla-diseno td.prof { white-space: nowrap; }
+.tabla-diseno td.prof input { width: calc(100% - 4px); }
+.tabla-diseno td.prof:has(.auto) input { width: calc(100% - 40px); }
+.tabla-diseno input.manual { background: #fff7d6; border-color: #e0b400; font-weight: 700; }
+.tabla-diseno button.auto { width: 34px; padding: 6px 0; margin-left: 4px; }
+.tabla-diseno td.acc { white-space: nowrap; }
+.tabla-diseno td.acc button { padding: 6px 9px; margin: 0 1px; }
+.tabla-diseno tr.resto td { background: #fafafa; color: #595959; }
+.tabla-diseno tr.nueva td { background: #eef7ee; }
+.tabla-diseno tr.agregar td { border: none; padding: 2px 0 6px; }
+.tabla-diseno .tipo { font-size: 12px; color: var(--gris); }
+.esquema-vista svg { width: 100%; height: auto; display: block; background: #fff; }
