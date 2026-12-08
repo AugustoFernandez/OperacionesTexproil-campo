@@ -1,5 +1,5 @@
 // Guarda la página en la tablet para que abra sin señal. Al cambiar la página, subir VERSION (tools\publicar-campo.ps1 lo hace solo).
-const VERSION = 'campo-20261207-212339';
+const VERSION = 'campo-20261207-234922';
 const ARCHIVOS = ['./', 'index.html', 'esquema.js', 'app.js', 'estilo.css', 'manifest.webmanifest', 'logo.png', 'icono-192.png', 'icono-512.png'];
 
 self.addEventListener('install', e => {

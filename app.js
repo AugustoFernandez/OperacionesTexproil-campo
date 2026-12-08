@@ -292,7 +292,8 @@ async function subir() {
 /** Baja las operaciones en curso; lo que el operador tiene sin subir se mantiene encima. */
 async function bajar() {
   const tengo = {};
-  Object.keys(ops).forEach(id => { if (ops[id].base && !ops[id].nueva) tengo[id] = ops[id].base.Version; });
+  // Sin Esquema = bajada antes del servidor versión 30: se pide entera otra vez para que aparezca el diseño final.
+  Object.keys(ops).forEach(id => { if (ops[id].base && !ops[id].nueva && ops[id].base.Esquema) tengo[id] = ops[id].base.Version; });
   const r = await llamar('operacionesCampo', { tengo: tengo });
   ultimaBajada = Date.now();
   const vigentes = new Set(r.iguales || []);
