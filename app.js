@@ -6,7 +6,7 @@
  * Cuando hay señal: sube sólo lo que cambió y el servidor arma los PDF en Drive.
  * La dirección del servidor no está en este código: se carga una vez por tablet (link con #s=… o a mano).
  */
-const VERSION_APP = '1.2';
+const VERSION_APP = '1.3';
 const CAMPOS_ITEM = ['NumeroSerie', 'NotaSerie', 'Pinado', 'Carga', 'Utiliza', 'Regresa'];
 const CAMPOS_BACKUP = ['Descripcion', 'NumeroProducto', 'NumeroSerie', 'Nota', 'Carga', 'Utiliza', 'Regresa'];
 const CAMPOS_FINAL = ['Utiliza', 'Regresa'];
@@ -94,6 +94,9 @@ function normalizar(v) {
   v.Inicios.forEach(e => { if (!e.Controles || Array.isArray(e.Controles)) e.Controles = {}; });
   if (v.DisenoFinal === undefined) v.DisenoFinal = null;
   if (v.Esquema === undefined) v.Esquema = null;
+  // Sin Checklists = bajada de un servidor anterior a la versión 32 (sin checklist por operador).
+  if (!Array.isArray(v.Checklists)) { v.Checklists = []; v.SinChecklists = true; }
+  v.Checklists.forEach(c => { c.Productos = c.Productos || []; c.Marcas = c.Marcas || []; });
   return v;
 }
 
@@ -175,15 +178,22 @@ function diferencias(ref, loc) {
     c.inicios = [clonar(mioL)];
     if (inicioCompleto(mioL)) pdf.push('inicio:' + ses.usuario);
   }
+  // Checklist de este operador (lo que trae y su final): entero; los de los otros los cargan ellos.
+  const ckL = miChk(loc), ckR = miChk(ref);
+  if (ckL && (!ckR || canon(ckL) !== canon(ckR))) {
+    c.checklist = clonar(ckL);
+    const parte = (x, ks) => canon(x ? ks.map(k => x[k]) : null);
+    const INI = ['Operador', 'Fecha', 'Productos', 'Observaciones'], FIN = ['Operador', 'FechaFinal', 'Marcas', 'ObservacionesFinal'];
+    if (parte(ckL, INI) !== parte(ckR, INI) && conTraidas(ckL)) pdf.push('inicial:' + ses.usuario);
+    if (parte(ckL, FIN) !== parte(ckR, FIN) && ckL.Marcas.length) pdf.push('final:' + ses.usuario);
+  }
   if (canon(loc.Encuesta) !== canon(ref.Encuesta)) { c.encuesta = clonar(loc.Encuesta); if (firmada(loc.Encuesta)) pdf.push('encuesta'); }
   // Diseño final: entero (null = volver al del programa). Firmado, se arma el PDF con el dibujo.
   if (canon(loc.DisenoFinal) !== canon(ref.DisenoFinal)) { c.disenoFinal = clonar(loc.DisenoFinal); if (firmada(loc.DisenoFinal)) pdf.push('diseno'); }
   const hay = Object.keys(c).length > 0;
   // Un servicio sin herramientas no tiene checklist: no se arman esos PDF.
-  if (!esServicio(loc)) {
-    if (hay && inicial) pdf.unshift('inicial');
-    if (hay && (final || (loc.Etapa === 'Cierre' && inicial))) pdf.splice(inicial ? 1 : 0, 0, 'final');
-  }
+  // El final ahora es de cada operador ('final:<usuario>'); el de la operación entera lo arma la oficina en la PC.
+  if (!esServicio(loc) && hay && inicial) pdf.unshift('inicial');
   return { cambios: c, hay: hay, pdf: pdf };
 }
 
@@ -212,6 +222,10 @@ function aplicar(vista, c) {
   v.Partes.sort((a, b) => a.Hoja - b.Hoja);
   if (c.encuesta) v.Encuesta = clonar(c.encuesta);
   if ('disenoFinal' in c) v.DisenoFinal = clonar(c.disenoFinal);
+  if (c.checklist) {
+    const n = v.Checklists.findIndex(x => x.Usuario === c.checklist.Usuario);
+    if (n >= 0) v.Checklists[n] = clonar(c.checklist); else v.Checklists.push(clonar(c.checklist));
+  }
   (c.inicios || []).forEach(e => {
     const n = v.Inicios.findIndex(x => (x.Usuario && x.Usuario === e.Usuario) || (!x.Usuario && igual(x.Operador, e.Operador)));
     if (n >= 0) v.Inicios[n] = clonar(e); else v.Inicios.push(clonar(e));
@@ -424,7 +438,7 @@ function vistaLista() {
     const t = (v.Pozo + ' ' + v.Cliente + ' ' + v.Yacimiento + ' ' + v.Equipo + ' ' + v.Preparacion.Operador).toLowerCase();
     return t.indexOf(ui.filtro.toLowerCase()) >= 0;
   });
-  const mio = v => igual(v.Preparacion.Operador, ses.nombre) || igual(v.ChecklistFinal.Operador, ses.nombre) || v.Partes.some(p => igual(p.Operador, ses.nombre));
+  const mio = v => igual(v.Preparacion.Operador, ses.nombre) || igual(v.ChecklistFinal.Operador, ses.nombre) || v.Partes.some(p => igual(p.Operador, ses.nombre)) || !!miChk(v);
   lista.sort((a, b) => (mio(b) - mio(a)) || String(b.Preparacion.Fecha || '').localeCompare(String(a.Preparacion.Fecha || '')));
   let s = '<div class="cabecera"><h2>Operaciones en curso</h2><button class="primario" data-accion="actualizar"' + (sincronizando ? ' disabled' : '') + '>⟳ Actualizar</button></div>';
   s += '<input class="buscar" id="filtro" placeholder="Buscar pozo, cliente, equipo…" value="' + esc(ui.filtro) + '">';
@@ -489,15 +503,162 @@ function vistaOperacion(o) {
   if (ui.pestana === 'encuesta') return s + vistaEncuesta(o) + pieSubir();
   if (ui.pestana === 'diseno') return s + vistaDiseno(o) + pieSubir();
 
-  if (!fin) {
+  return s + (fin ? vistaFinal(o) : vistaInicial(o)) + pieSubir();
+}
+
+// ------------------------------------------------------------ checklist inicial y final de cada operador
+
+/** El checklist de este operador (lo que trae y su final), si ya lo empezó. */
+const miChk = v => ((v && v.Checklists) || []).find(c => !!ses && c.Usuario === ses.usuario) || null;
+const conTraidas = c => !!c && c.Productos.some(x => String(x.Descripcion || '').trim());
+function tomarMiChk(v) {
+  v.Checklists = v.Checklists || [];
+  let c = miChk(v);
+  if (!c) {
+    c = { Usuario: ses.usuario, Operador: ses.nombre, Fecha: null, Productos: [], Observaciones: '', FechaFinal: null, Marcas: [], ObservacionesFinal: '' };
+    v.Checklists.push(c);
+  }
+  return c;
+}
+
+/** Todas las herramientas del pozo (para el final): la sarta, el backup y lo que trajo cada operador. */
+function herramientasPozo(v) {
+  const l = [];
+  v.Items.forEach(it => l.push({ clave: 's' + it.i, desc: it.Descripcion, titulo: (it.Cantidad > 1 ? it.Cantidad + ' × ' : '') + it.Descripcion,
+    num: it.NumeroParte, serie: it.NumeroSerie, grupo: 'Productos', obj: it, it: it.i }));
+  v.Backup.filter(b => String(b.Descripcion || '').trim()).forEach(b => l.push({ clave: b.i >= 0 ? 'b' + b.i : b.k, desc: b.Descripcion, titulo: b.Descripcion,
+    num: b.NumeroProducto, serie: b.NumeroSerie, grupo: 'Productos de backup', obj: b, bk: b.k }));
+  (v.Checklists || []).forEach(c => c.Productos.forEach((x, n) => {
+    if (String(x.Descripcion || '').trim()) l.push({ clave: c.Usuario + ':' + n, desc: x.Descripcion, titulo: x.Descripcion, num: x.NumeroProducto,
+      serie: x.NumeroSerie, grupo: 'Las que trajo ' + (c.Operador || c.Usuario), obj: x });
+  }));
+  return l;
+}
+
+/** La marca de una herramienta en el final de un operador: por clave (si la descripción coincide) o, si cambió de lugar, por descripción. */
+function buscarMarca(chk, clave, desc) {
+  const ms = (chk && chk.Marcas) || [];
+  const m = ms.find(x => x.Clave === clave && igual(x.Descripcion, desc));
+  if (m) return m;
+  const mismas = ms.filter(x => igual(x.Descripcion, desc));
+  return mismas.length === 1 ? mismas[0] : null;
+}
+const marcaDe = (chk, clave, desc) => { const m = buscarMarca(chk, clave, desc); return m ? m.Marca : ''; };
+
+const productoNuevo = () => ({ Descripcion: '', NumeroProducto: '', NumeroSerie: '', Nota: '', Carga: false, Utiliza: false, Regresa: false });
+
+/** Pestañitas arriba de cada checklist (como las hojas del parte). */
+function chipsChk(lista, actual, attr) {
+  return '<div class="hojas">' + lista.map(x => '<button class="' + (x[0] === actual ? 'activa' : '') + '" data-' + attr + '="' + esc(x[0]) + '">' + esc(x[1]) + '</button>').join('') + '</div>';
+}
+
+function vistaInicial(o) {
+  const v = o.loc;
+  const mio = miChk(v);
+  // El despacho (lo de la oficina) y el inicial de cada operador que trajo herramientas aparte.
+  const otros = v.Checklists.filter(c => conTraidas(c) || c === mio && ui.chk === c.Usuario);
+  if (ui.chk && ui.chk !== 'despacho' && !otros.some(c => c.Usuario === ui.chk)) ui.chk = 'despacho';
+  const actual = ui.chk || 'despacho';
+  const lista = [['despacho', 'Despacho' + (v.Preparacion.Operador ? ' · ' + v.Preparacion.Operador.split(' ')[0] : '')]]
+    .concat(otros.map(c => [c.Usuario, (c === mio ? 'Lo mío' : c.Operador.split(' ')[0] || c.Usuario) + ' (' + c.Productos.filter(x => String(x.Descripcion).trim()).length + ')']));
+  let s = chipsChk(lista, actual, 'chk');
+  if (actual === 'despacho') {
+    s += vistaDespacho(o);
+    if (!mio || !conTraidas(mio)) s += '<div class="paso">¿Traés más herramientas aparte del despacho? <button data-accion="traigoMas">＋ Mi checklist inicial (lo que traigo)</button></div>';
+    return s;
+  }
+  const c = v.Checklists.find(x => x.Usuario === actual);
+  return s + (c === mio ? vistaTraidas(v, c) : vistaTraidasOtro(c));
+}
+
+/** El checklist inicial propio: sólo lo que trae este operador. */
+function vistaTraidas(v, c) {
+  let s = '<section class="tarjeta"><div class="fila2"><label>Operador<input data-ck="Operador" value="' + esc(c.Operador) + '" placeholder="' + esc(ses.nombre) + '"></label>' +
+    '<label>Fecha<input type="date" data-ck="Fecha" value="' + esc(c.Fecha || '') + '"></label></div>' +
+    '<p class="ayuda">Cargá las herramientas que traés vos aparte del despacho. En el checklist final aparecen junto con las demás.</p>' +
+    (v.SinChecklists ? '<div class="alerta suave">El servidor todavía no guarda el checklist de cada operador: queda en la tablet y sube cuando la oficina lo actualice.</div>' : '') + '</section>';
+  c.Productos.forEach((x, n) => {
+    s += '<section class="herr"><label>Descripción<input data-cp="' + n + '" data-k="Descripcion" value="' + esc(x.Descripcion) + '"></label>' +
+      '<div class="fila3"><label>N° de producto<input data-cp="' + n + '" data-k="NumeroProducto" value="' + esc(x.NumeroProducto) + '"></label>' +
+      '<label>N° de serie<input class="serie" autocapitalize="characters" data-cp="' + n + '" data-k="NumeroSerie" value="' + esc(x.NumeroSerie) + '"></label>' +
+      '<label>Nota<input data-cp="' + n + '" data-k="Nota" value="' + esc(x.Nota) + '"></label></div>' +
+      '<div class="marcas">' + casilla(x.Carga, 'data-cpcarga="' + n + '"', 'Carga') + '<button class="quitar" data-cpquitar="' + n + '">Quitar</button></div></section>';
+  });
+  if (!c.Productos.length) s += '<p class="vacio">Todavía no cargaste ninguna herramienta.</p>';
+  s += '<button data-accion="agregarTraida">+ Agregar herramienta</button>';
+  return s + '<section class="tarjeta"><label>Observaciones<textarea rows="3" data-ck="Observaciones">' + esc(c.Observaciones) + '</textarea></label></section>';
+}
+
+function vistaTraidasOtro(c) {
+  let s = '<section class="tarjeta"><div class="datos">' + dato('Operador', c.Operador) + dato('Fecha', fechaVer(c.Fecha)) + '</div>' +
+    '<p class="ayuda">Lo cargó ' + esc(c.Operador || c.Usuario) + ' en su tablet: se ve, pero no se cambia desde acá.</p></section>';
+  c.Productos.filter(x => String(x.Descripcion).trim()).forEach((x, n) => {
+    s += '<section class="herr"><div class="herr-tit"><span class="num">' + dos(n + 1) + '</span>' + esc(x.Descripcion) + '</div>' +
+      '<div class="herr-sub">N° de producto: ' + (esc(x.NumeroProducto) || '—') + ' · N° de serie: ' + (esc(x.NumeroSerie) || '—') + (x.Nota ? ' · ' + esc(x.Nota) : '') +
+      (x.Carga ? ' · cargada' : '') + '</div></section>';
+  });
+  return s + (c.Observaciones ? '<section class="tarjeta"><b>Observaciones:</b> ' + esc(c.Observaciones) + '</section>' : '');
+}
+
+/** El checklist final: el de cada operador, con Utiliza / Regresa sobre todas las herramientas del pozo. */
+function vistaFinal(o) {
+  const v = o.loc;
+  const mio = miChk(v);
+  const otros = v.Checklists.filter(c => c !== mio && (c.Marcas.length || c.FechaFinal));
+  if (ui.chkf && ui.chkf !== 'mio' && !otros.some(c => c.Usuario === ui.chkf)) ui.chkf = 'mio';
+  const actual = ui.chkf || 'mio';
+  let s = otros.length ? chipsChk([['mio', 'Mi checklist final']].concat(otros.map(c => [c.Usuario, c.Operador || c.Usuario])), actual, 'chkf') : '';
+  const hs = herramientasPozo(v);
+  if (actual !== 'mio') {
+    const c = otros.find(x => x.Usuario === actual);
+    s += '<section class="tarjeta"><div class="datos">' + dato('Operador', c.Operador) + dato('Fecha', fechaVer(c.FechaFinal)) + '</div>' +
+      '<p class="ayuda">El checklist final de ' + esc(c.Operador || c.Usuario) + ': se ve, pero no se cambia desde acá.</p></section>';
+    let grupo = '';
+    hs.forEach(h => {
+      if (h.grupo !== grupo) { grupo = h.grupo; s += '<h3>' + esc(grupo) + '</h3>'; }
+      const m = marcaDe(c, h.clave, h.desc);
+      s += '<section class="herr"><div class="herr-tit">' + esc(h.titulo) + ' <span class="chip' + (m ? ' ok' : '') + '">' + (m || 'Sin marcar') + '</span></div>' +
+        '<div class="herr-sub">N° de serie: ' + (esc(h.serie) || '—') + '</div></section>';
+    });
+    return s + (c.ObservacionesFinal ? '<section class="tarjeta"><b>Observaciones:</b> ' + esc(c.ObservacionesFinal) + '</section>' : '');
+  }
+  const cf = v.ChecklistFinal;
+  s += '<section class="tarjeta"><div class="fila2"><label>Fecha<input type="date" data-ck="FechaFinal" value="' + esc((mio && mio.FechaFinal) || '') + '"></label>' +
+    '<label>Operador<input data-ck="Operador" value="' + esc(mio ? mio.Operador : '') + '" placeholder="' + esc(ses.nombre) + '"></label></div>' +
+    '<p class="ayuda">Marcá en cada herramienta si se <b>utiliza</b> (queda en el pozo) o <b>regresa</b>. Corregí el N° de serie si el real es otro. ' +
+    'Si te relevan, dejá marcado lo tuyo: tu checklist final se sube solo; <b>Terminar</b> lo toca el que termina la operación.</p>';
+  if ((!mio || !mio.Marcas.length) && otros.length)
+    s += '<div class="botones">' + otros.map(c => '<button data-copiarmarcas="' + esc(c.Usuario) + '">Empezar con lo que marcó ' + esc(c.Operador || c.Usuario) + '</button>').join('') + '</div>';
+  if (v.SinChecklists) s += '<div class="alerta suave">El servidor todavía no guarda el checklist final de cada operador: queda en la tablet y sube cuando la oficina lo actualice.</div>';
+  s += '</section>';
+  let grupo = '';
+  hs.forEach((h, n) => {
+    if (h.grupo !== grupo) { grupo = h.grupo; s += '<h3>' + esc(grupo) + '</h3>'; }
+    const m = marcaDe(mio, h.clave, h.desc);
+    const at = 'data-mk="' + esc(h.clave) + '" data-md="' + esc(h.desc) + '"';
+    const serie = h.it !== undefined ? '<input class="serie" autocapitalize="characters" data-it="' + h.it + '" data-k="NumeroSerie" value="' + esc(h.serie) + '">'
+      : h.bk !== undefined ? '<input class="serie" autocapitalize="characters" data-bk="' + esc(h.bk) + '" data-k="NumeroSerie" value="' + esc(h.serie) + '">'
+      : '<div class="herr-sub">' + (esc(h.serie) || '—') + '</div>';
+    s += '<section class="herr"><div class="herr-tit"><span class="num">' + dos(n + 1) + '</span>' + esc(h.titulo) + (h.obj.SaleDe ? saleDe(h.obj) : '') + '</div>' +
+      '<div class="herr-sub">N° de producto: ' + (esc(h.num) || '—') + '</div>' +
+      '<div class="fila2"><label>N° de serie' + serie + '</label><div class="marcas">' +
+      casilla(m === 'Utiliza', at + ' data-mfin="Utiliza"', 'Utiliza') + casilla(m === 'Regresa', at + ' data-mfin="Regresa"', 'Regresa') + '</div></div></section>';
+  });
+  if (!hs.length) s += '<p class="vacio">No hay herramientas en el checklist.</p>';
+  s += '<section class="tarjeta"><label>Observaciones de mi checklist final<textarea rows="3" data-ck="ObservacionesFinal">' + esc(mio ? mio.ObservacionesFinal : '') + '</textarea></label></section>';
+  s += v.Etapa === 'Cierre' ? '<div class="paso ok">Checklist final terminado' + (cf.Operador ? ' por ' + esc(cf.Operador) : '') + '. Si corregís algo se vuelve a subir.</div>'
+    : '<div class="paso"><button class="primario grande" data-accion="terminar">Terminar: checklist final completo</button></div>';
+  return s;
+}
+
+/** El checklist inicial del despacho (lo que preparó la oficina): N° de serie, carga y backup. */
+function vistaDespacho(o) {
+  const v = o.loc, p = v.Preparacion;
+  let s = '';
+  {
     if (v.Etapa === 'Preparacion') s += '<div class="paso">Al recibir las herramientas, revisá y cargá los N° de serie. <button class="primario" data-accion="empezar">Empezar la operación</button></div>';
     s += '<section class="tarjeta"><div class="fila2"><label>Operador que recibe<input data-p="Operador" value="' + esc(p.Operador) + '" placeholder="' + esc(ses.nombre) + '"></label>' +
       dato('Controlado por', p.ControladoPor) + '</div></section>';
-  } else {
-    s += '<section class="tarjeta"><div class="fila3"><label>Fecha<input type="date" data-cf="Fecha" value="' + esc(cf.Fecha) + '"></label>' +
-      '<label>Operador<input data-cf="Operador" value="' + esc(cf.Operador) + '" placeholder="' + esc(ses.nombre) + '"></label>' +
-      '<label>Controlado por<input data-cf="ControladoPor" value="' + esc(cf.ControladoPor) + '"></label></div>' +
-      '<p class="ayuda">Marcá en cada herramienta si se <b>utiliza</b> (queda en el pozo) o <b>regresa</b>. Corregí el N° de serie si el real es otro.</p></section>';
   }
 
   s += '<h3>Productos</h3>';
@@ -506,8 +667,7 @@ function vistaOperacion(o) {
       '<div class="herr-sub">N° de producto: ' + (esc(it.NumeroParte) || '—') + saleDe(it) + '</div>' +
       '<div class="fila2"><label>N° de serie' + (it.Cantidad > 1 ? ' (separados por coma)' : '') + '<input class="serie" inputmode="text" autocapitalize="characters" data-it="' + it.i + '" data-k="NumeroSerie" value="' + esc(it.NumeroSerie) + '"></label>' +
       '<label>Nota<input data-it="' + it.i + '" data-k="NotaSerie" value="' + esc(it.NotaSerie) + '"></label></div>' +
-      '<div class="marcas">' + (fin ? casilla(it.Utiliza, 'data-it="' + it.i + '" data-marca="Utiliza"', 'Utiliza') + casilla(it.Regresa, 'data-it="' + it.i + '" data-marca="Regresa"', 'Regresa')
-        : casilla(it.Carga, 'data-it="' + it.i + '" data-marca="Carga"', 'Carga')) + '</div></section>';
+      '<div class="marcas">' + casilla(it.Carga, 'data-it="' + it.i + '" data-marca="Carga"', 'Carga') + '</div></section>';
   });
   if (!v.Items.length) s += '<p class="vacio">La sarta no tiene herramientas de Texproil.</p>';
 
@@ -519,19 +679,13 @@ function vistaOperacion(o) {
       '<div class="fila3"><label>N° de producto<input data-bk="' + esc(b.k) + '" data-k="NumeroProducto" value="' + esc(b.NumeroProducto) + '"' + (nuevo ? '' : ' readonly') + '></label>' +
       '<label>N° de serie<input class="serie" autocapitalize="characters" data-bk="' + esc(b.k) + '" data-k="NumeroSerie" value="' + esc(b.NumeroSerie) + '"></label>' +
       '<label>Nota<input data-bk="' + esc(b.k) + '" data-k="Nota" value="' + esc(b.Nota) + '"></label></div>' +
-      '<div class="marcas">' + (fin ? casilla(b.Utiliza, 'data-bk="' + esc(b.k) + '" data-marca="Utiliza"', 'Utiliza') + casilla(b.Regresa, 'data-bk="' + esc(b.k) + '" data-marca="Regresa"', 'Regresa')
-        : casilla(b.Carga, 'data-bk="' + esc(b.k) + '" data-marca="Carga"', 'Carga')) +
+      '<div class="marcas">' + casilla(b.Carga, 'data-bk="' + esc(b.k) + '" data-marca="Carga"', 'Carga') +
       (nuevo && !o.base.Backup.some(x => x.k === b.k) ? '<button class="quitar" data-quitar="' + esc(b.k) + '">Quitar</button>' : '') + '</div></section>';
   });
   s += '<button data-accion="agregarBackup">+ Agregar producto de backup</button>';
 
-  s += '<section class="tarjeta"><label>Observaciones' + (fin ? ' del checklist final' : '') + '<textarea rows="3" ' + (fin ? 'data-cf="Observaciones"' : 'data-p="Observaciones"') + '>' +
-    esc(fin ? cf.Observaciones : p.Observaciones) + '</textarea></label></section>';
-  if (fin) {
-    s += v.Etapa === 'Cierre' ? '<div class="paso ok">Checklist final terminado. Si corregís algo se vuelve a subir.</div>'
-      : '<div class="paso"><button class="primario grande" data-accion="terminar">Terminar: checklist final completo</button></div>';
-  }
-  return s + pieSubir();
+  s += '<section class="tarjeta"><label>Observaciones<textarea rows="3" data-p="Observaciones">' + esc(p.Observaciones) + '</textarea></label></section>';
+  return s;
 }
 
 // ------------------------------------------------------------ operación de servicio creada en la tablet
@@ -962,6 +1116,8 @@ document.addEventListener('input', e => {
   else if (d.p) cambio(v => { v.Preparacion[d.p] = el.value; });
   else if (d.dt) cambio(v => { v[d.dt] = el.value; });
   else if (d.cf) cambio(v => { v.ChecklistFinal[d.cf] = el.value; });
+  else if (d.ck) cambio(v => { const c = tomarMiChk(v); c[d.ck] = d.ck === 'Fecha' || d.ck === 'FechaFinal' ? (el.value || null) : el.value; });
+  else if (d.cp !== undefined) cambio(v => { const x = tomarMiChk(v).Productos[Number(d.cp)]; if (x) x[d.k] = el.value; });
 });
 
 document.addEventListener('focusout', () => { setTimeout(() => { if (ui.repintar) pintar(); }, 0); });
@@ -990,7 +1146,7 @@ function clic(b) {
   if (d.ir) { ui.vista = d.ir; pintar(); window.scrollTo(0, 0); return; }
   if (d.abrir) {
     const v = ops[d.abrir].loc;
-    ui.vista = 'op'; ui.id = d.abrir; ui.hoja = null;
+    ui.vista = 'op'; ui.id = d.abrir; ui.hoja = null; ui.chk = ui.chkf = null;
     // El que llega (el primero o un relevo) empieza por su inicio operativo.
     ui.pestana = v.Etapa === 'Cierre' ? (firmada(v.Encuesta) ? 'final' : 'encuesta') : !inicioCompleto(miInicio(v)) ? 'inicio' : v.Etapa === 'EnOperacion' ? 'parte' : 'inicial';
     pintar(); window.scrollTo(0, 0); return;
@@ -1049,6 +1205,34 @@ function clic(b) {
     pintar(); return;
   }
   if (d.quitar) { cambio(v => { const b = buscarBk(v, d.quitar); v.Backup = v.Backup.filter(x => x !== b); }); pintar(); return; }
+  if (d.chk) { ui.chk = d.chk; pintar(); return; }
+  if (d.chkf) { ui.chkf = d.chkf; pintar(); return; }
+  if (d.mfin) {
+    cambio(v => {
+      const c = tomarMiChk(v);
+      const m = buscarMarca(c, d.mk, d.md);
+      const nueva = m && m.Marca === d.mfin ? '' : d.mfin;
+      if (m) c.Marcas = c.Marcas.filter(x => x !== m);
+      if (nueva) c.Marcas.push({ Clave: d.mk, Descripcion: d.md, Marca: nueva });
+      if (!c.FechaFinal) c.FechaFinal = hoy();
+      // También en la herramienta (lo que queda en el pozo según el último que marcó; el servidor lo vuelve a calcular).
+      const h = herramientasPozo(v).find(x => x.clave === d.mk && igual(x.desc, d.md));
+      if (h) { h.obj.Utiliza = nueva === 'Utiliza'; h.obj.Regresa = nueva === 'Regresa'; }
+    });
+    pintar(); return;
+  }
+  if (d.copiarmarcas) {
+    const otro = opActual().loc.Checklists.find(x => x.Usuario === d.copiarmarcas);
+    if (!otro) return;
+    cambio(v => { const c = tomarMiChk(v); c.Marcas = clonar(otro.Marcas); if (!c.FechaFinal) c.FechaFinal = hoy(); });
+    pintar(); avisar('Copiadas las marcas de ' + (otro.Operador || otro.Usuario) + ': revisalas y corregí lo que cambió.'); return;
+  }
+  if (d.cpcarga !== undefined) { cambio(v => { const x = tomarMiChk(v).Productos[Number(d.cpcarga)]; if (x) x.Carga = !x.Carga; }); pintar(); return; }
+  if (d.cpquitar !== undefined) {
+    const x = (miChk(opActual().loc) || { Productos: [] }).Productos[Number(d.cpquitar)];
+    if (x && String(x.Descripcion).trim() && !confirm('¿Quitar «' + x.Descripcion + '» de lo que traés?')) return;
+    cambio(v => { tomarMiChk(v).Productos.splice(Number(d.cpquitar), 1); }); pintar(); return;
+  }
   if (d.drnueva !== undefined) {
     const n = Number(d.drnueva);
     cambio(v => { tomarDiseno(v).Renglones.splice(n, 0, renglonNuevo()); });
@@ -1128,11 +1312,14 @@ const acciones = {
   terminar() {
     const v = opActual().loc;
     if (esServicio(v) && !v.Partes.some(firmada) && !confirm('El parte todavía no está firmado. ¿Terminar igual?')) return;
-    const sinMarcar = v.Items.filter(i => !i.Utiliza && !i.Regresa).length + v.Backup.filter(b => String(b.Descripcion).trim() && !b.Utiliza && !b.Regresa).length;
-    if (sinMarcar) { avisar('Faltan ' + sinMarcar + ' herramienta(s) por marcar como Utiliza o Regresa (los backup que no se usaron: Regresa).', true); return; }
-    const sinSerie = v.Items.filter(i => i.Utiliza && !String(i.NumeroSerie).trim()).length;
+    // Las marcas son las de este operador (su checklist final), sobre todas las herramientas del pozo.
+    const mio = miChk(v), hs = herramientasPozo(v);
+    const sinMarcar = hs.filter(h => !marcaDe(mio, h.clave, h.desc)).length;
+    if (sinMarcar) { avisar('Faltan ' + sinMarcar + ' herramienta(s) por marcar como Utiliza o Regresa en tu checklist final (los backup que no se usaron: Regresa).', true); return; }
+    const sinSerie = hs.filter(h => marcaDe(mio, h.clave, h.desc) === 'Utiliza' && !String(h.serie).trim()).length;
     if (sinSerie && !confirm(sinSerie + ' herramienta(s) que se utilizan no tienen N° de serie. ¿Terminar igual?')) return;
     cambio(x => {
+      if (hs.length) { const c = tomarMiChk(x); if (!c.FechaFinal) c.FechaFinal = hoy(); }
       if (!x.ChecklistFinal.Fecha) x.ChecklistFinal.Fecha = hoy();
       // El checklist final lo hace el último operador (el que termina), aunque haya empezado otro.
       if (!x.ChecklistFinal.Operador) x.ChecklistFinal.Operador = ses.nombre;
@@ -1185,6 +1372,17 @@ const acciones = {
     pintar();
     const tas = document.querySelectorAll('textarea[data-rg]');
     if (tas.length) { tas[tas.length - 1].focus(); tas[tas.length - 1].scrollIntoView({ block: 'center' }); }
+  },
+  traigoMas() {
+    cambio(v => { const c = tomarMiChk(v); if (!c.Fecha) c.Fecha = hoy(); if (!c.Productos.length) c.Productos.push(productoNuevo()); });
+    ui.chk = ses.usuario; pintar();
+    const inp = document.querySelector('input[data-cp="0"][data-k="Descripcion"]'); if (inp) inp.focus();
+  },
+  agregarTraida() {
+    let n = 0;
+    cambio(v => { const c = tomarMiChk(v); if (!c.Fecha) c.Fecha = hoy(); c.Productos.push(productoNuevo()); n = c.Productos.length - 1; });
+    pintar();
+    const inp = document.querySelector('input[data-cp="' + n + '"][data-k="Descripcion"]'); if (inp) { inp.focus(); inp.scrollIntoView({ block: 'center' }); }
   },
   agregarBackup() {
     cambio(v => { v.Backup.push({ i: -1, k: nuevaClave(), Descripcion: '', NumeroProducto: '', NumeroSerie: '', Nota: '', Carga: false, Utiliza: false, Regresa: false }); });
