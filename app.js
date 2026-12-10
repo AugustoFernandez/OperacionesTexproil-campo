@@ -645,6 +645,9 @@ const numVal = v => (v === null || v === undefined ? '' : String(v));
 
 /** Hoja de otro operador (por usuario; las de antes, por nombre): se ve pero no se cambia, firmada o no. */
 const hojaDeOtro = p => !!p && (p.Usuario ? p.Usuario !== ses.usuario : !!(p.Operador && !igual(p.Operador, ses.nombre)));
+const esAdmin = () => !!ses && String(ses.rol || '').toLowerCase() === 'admin';
+/** Se borra una hoja sin firmar: la propia, y el admin también la de otro operador (el servidor controla lo mismo). */
+const puedeBorrarHoja = p => !!p && !firmada(p) && (!hojaDeOtro(p) || esAdmin());
 
 function hojaActual(v) {
   if (!v.Partes.length) return null;
@@ -673,9 +676,11 @@ function vistaParte(o) {
     s += '<div class="paso"><span>La hoja ' + ultima.Hoja + ' es de <b>' + esc(ultima.Operador || 'otro operador') + '</b>' + (firmada(ultima) ? ' (firmada)' : '') + '. Si lo relevás, seguí en tu propia hoja.</span>' +
       '<button class="primario" data-accion="nuevaHoja">Empezar mi hoja (hoja ' + (ultima.Hoja + 1) + ')</button></div>';
   const bloqueada = hojaDeOtro(p);
-  // Se borra sólo la última hoja (así no quedan huecos en la numeración) y sólo la propia.
-  if (p === ultima && !hojaDeOtro(p))
-    s += '<div class="fila-borrar"><button class="quitar" data-accion="borrarHoja">Borrar hoja ' + p.Hoja + '</button></div>';
+  // Borrar: sólo sin firmar (firmada ya tiene su PDF y la firma del cliente).
+  if (puedeBorrarHoja(p))
+    s += '<div class="fila-borrar"><button class="quitar" data-accion="borrarHoja">Borrar hoja ' + p.Hoja + (hojaDeOtro(p) ? ' (de ' + esc(p.Operador || 'otro operador') + ')' : '') + '</button></div>';
+  else if (firmada(p) && !hojaDeOtro(p))
+    s += '<p class="ayuda">La hoja ' + p.Hoja + ' está firmada: ya no se puede borrar.</p>';
   const abrir = bloqueada ? '<fieldset class="solo-lectura" disabled>' : '<fieldset>';
   if (bloqueada) s += '<p class="alerta suave">Hoja ' + p.Hoja + ' de ' + esc(p.Operador || 'otro operador') + (firmada(p) ? ', firmada' : '') + ': sólo lectura. Cada operador carga su propia hoja.</p>';
   s += abrir + '<section class="tarjeta"><div class="fila3"><label>Certificado N°<input data-pt="Certificado" value="' + esc(p.Certificado) + '"></label>' +
@@ -1140,16 +1145,20 @@ const acciones = {
   borrarHoja() {
     const o = opActual(); if (!o) return;
     const p = hojaActual(o.loc); if (!p) return;
-    const hay = p.Renglones.some(r => String(r.Descripcion || '').trim()) || p.Pruebas.length || String(p.Observaciones || '').trim();
-    const msj = '¿Borrar la hoja ' + p.Hoja + ' del parte?' + (hay ? '\n\nTiene cosas cargadas: se pierden.' : '') +
-      (firmada(p) ? '\n\nEstá firmada: el PDF que ya se armó queda en Drive.' : '');
+    if (!puedeBorrarHoja(p)) { avisar(firmada(p) ? 'La hoja está firmada: no se puede borrar.' : 'La hoja es de otro operador.'); return; }
+    const n = p.Renglones.filter(r => String(r.Descripcion || '').trim()).length;
+    const msj = '¿Borrar la hoja ' + p.Hoja + ' del parte' + (hojaDeOtro(p) ? ' de ' + (p.Operador || 'otro operador') : '') + '?' +
+      '\n\nSe borra entera: ' + n + (n === 1 ? ' renglón' : ' renglones') + ', las pruebas hidráulicas y las observaciones. No se puede deshacer.';
     if (!confirm(msj)) return;
     const hoja = p.Hoja;
     cambio(v => { v.Partes = v.Partes.filter(x => x.Hoja !== hoja); });
     o.pdfFallidos = (o.pdfFallidos || []).filter(d => d !== 'parte:' + hoja);
     guardarOps();
-    ui.hoja = hoja - 1; pintar();
-    avisar('Hoja ' + hoja + ' borrada.');
+    const antes = o.loc.Partes.filter(x => x.Hoja < hoja);
+    ui.hoja = antes.length ? antes[antes.length - 1].Hoja : (o.loc.Partes[0] || {}).Hoja;
+    pintar();
+    avisar(navigator.onLine ? 'Hoja ' + hoja + ' borrada.' : 'Hoja ' + hoja + ' borrada en la tablet: se borra en la base cuando haya señal.');
+    if (navigator.onLine) sincronizar(false);
   },
   nuevaHoja() {
     let hoja = 1;
