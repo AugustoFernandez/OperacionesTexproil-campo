@@ -6,7 +6,7 @@
  * Cuando hay señal: sube sólo lo que cambió y el servidor arma los PDF en Drive.
  * La dirección del servidor no está en este código: se carga una vez por tablet (link con #s=… o a mano).
  */
-const VERSION_APP = '1.3';
+const VERSION_APP = '1.4';
 const CAMPOS_ITEM = ['NumeroSerie', 'NotaSerie', 'Pinado', 'Carga', 'Utiliza', 'Regresa'];
 const CAMPOS_BACKUP = ['Descripcion', 'NumeroProducto', 'NumeroSerie', 'Nota', 'Carga', 'Utiliza', 'Regresa'];
 const CAMPOS_FINAL = ['Utiliza', 'Regresa'];
@@ -38,6 +38,11 @@ let ses = almacen.leer('sesion', null);       // { token, usuario, nombre, rol }
 let ops = almacen.leer('ops', {});            // id → { base, loc, error, fuera, subido, pdfs, pdfFallidos }
 Object.values(ops).forEach(o => { if (o.base) normalizar(o.base); if (o.loc) normalizar(o.loc); });
 const guardarOps = () => almacen.escribir('ops', ops);
+// PDF del programa (última revisión) de cada operación: lo que dice el servidor y lo que ya está guardado en la tablet.
+// El PDF va en la caché del navegador (puede pesar varios MB, no entra en localStorage) y lo sirve sw.js aunque no haya señal.
+const CACHE_PROGRAMAS = 'otc-programas';
+let programas = almacen.leer('programas', {});        // id → { Revision, Nombre, Archivo, Tamano, Fecha } (servidor)
+let bajados = almacen.leer('programasBajados', {});   // id → { Archivo, Revision, Nombre, Fecha } (en la tablet)
 const ui = { vista: 'lista', id: null, pestana: 'inicial', busy: false, filtro: '' };
 let ultimaConexion = almacen.leer('ultimaConexion', 0);
 
@@ -325,6 +330,9 @@ async function bajar() {
   // Lo pendiente ya se intentó subir antes de bajar; cerrada, el servidor no acepta más cambios.
   sacarCerradas(Object.keys(ops).filter(id => !vigentes.has(id) && !ops[id].nueva));
   guardarOps();
+  // Servidor viejo (sin programas): queda lo que había.
+  if (r.programas) { programas = r.programas; almacen.escribir('programas', programas); }
+  bajarProgramas();
   // Clientes de la oficina, para sugerir al crear una operación de servicio (una vez por día).
   if (Date.now() - almacen.leer('clientesEl', 0) > 864e5) {
     try {
@@ -333,6 +341,79 @@ async function bajar() {
       almacen.escribir('clientesEl', Date.now());
     } catch (x) { /* sin listas: se sugieren los de las operaciones de la tablet */ }
   }
+}
+
+// La dirección lleva el nombre del archivo: es el que se ve al abrirlo y el que queda al guardarlo.
+const urlPrograma = (id, nombre) => new URL('programa/' + encodeURIComponent(id) + '/' +
+  encodeURIComponent(String(nombre || 'Programa.pdf').replace(/[\\/]/g, '-')), location.href).href;
+const urlBajado = id => bajados[id] && (bajados[id].Url || urlPrograma(id, bajados[id].Nombre));
+let bajandoPrograma = null, errorPrograma = '';
+
+/**
+ * Baja a la tablet el PDF del programa de cada operación cuando hay uno nuevo (otra revisión o se volvió a armar)
+ * y borra los de las operaciones que ya no están. No frena la sincronización: va aparte.
+ */
+async function bajarProgramas(soloId) {
+  if (bajandoPrograma || !('caches' in window)) return;
+  try {
+    const c = await caches.open(CACHE_PROGRAMAS);
+    for (const id of Object.keys(bajados))
+      if (!ops[id]) { await c.delete(urlBajado(id)); delete bajados[id]; almacen.escribir('programasBajados', bajados); }
+    for (const id of Object.keys(programas)) {
+      if (!ops[id] || (soloId && id !== soloId)) continue;
+      const p = programas[id];
+      if (bajados[id] && bajados[id].Archivo === p.Archivo && await c.match(urlBajado(id))) continue;
+      bajandoPrograma = id; errorPrograma = '';
+      if (ui.vista === 'op' && ui.id === id && ui.pestana === 'programa') pintar();
+      const r = await llamar('programaCampo', { id: id });
+      const blob = await (await fetch('data:application/pdf;base64,' + r.base64)).blob();
+      const url = urlPrograma(id, r.Nombre);
+      await c.put(url, new Response(blob, { headers: { 'Content-Type': 'application/pdf' } }));
+      // El de la revisión anterior se borra (sólo queda el último en la tablet).
+      if (bajados[id] && urlBajado(id) !== url) await c.delete(urlBajado(id));
+      bajados[id] = { Archivo: r.Archivo, Revision: r.Revision, Nombre: r.Nombre, Fecha: r.Fecha, Url: url };
+      almacen.escribir('programasBajados', bajados);
+      bajandoPrograma = null;
+    }
+  } catch (x) {
+    errorPrograma = x.codigo === 'RED' ? 'Sin señal: se baja cuando haya.' : x.message;
+  } finally {
+    const id = bajandoPrograma;
+    bajandoPrograma = null;
+    if (ui.vista === 'op' && (!id || ui.id === id) && ui.pestana === 'programa') pintar();
+  }
+}
+
+/** El PDF del programa guardado en la tablet (null si no está). */
+async function blobPrograma(id) {
+  if (!('caches' in window)) return null;
+  const url = urlBajado(id);
+  const r = url && await caches.match(url);
+  return r ? r.blob() : null;
+}
+
+const tamanoVer = n => !n ? '' : n > 1048576 ? (n / 1048576).toFixed(1).replace('.', ',') + ' MB' : Math.max(1, Math.round(n / 1024)) + ' KB';
+
+function vistaPrograma(o) {
+  const id = o.base.Id, p = programas[id], b = bajados[id];
+  let s = '<section class="tarjeta"><h3>Programa de instalación</h3>';
+  if (!p && !b) return s + '<p class="ayuda">La oficina todavía no armó el programa en PDF. Cuando lo arme aparece acá (hace falta señal para bajarlo).</p></section>';
+  const info = b || p;
+  s += '<div class="datos">' + dato('Revisión', info.Revision ? 'rev.' + info.Revision : '') + dato('Armado el', info.Fecha) +
+    dato('Archivo', info.Nombre) + (p && p.Tamano ? dato('Tamaño', tamanoVer(p.Tamano)) : '') + '</div>';
+  const nueva = b && p && b.Archivo !== p.Archivo;
+  const num = r => { const m = /\d+/.exec(String(r || '')); return m ? Number(m[0]) : -1; };
+  if (!nueva && num(o.loc.Revision) > num(info.Revision)) s += '<div class="alerta suave">La operación ya está en la rev.' + esc(o.loc.Revision) +
+    ' pero la oficina todavía no armó su PDF: éste es el de la rev.' + esc(info.Revision) + '.</div>';
+  if (nueva) s += '<div class="alerta suave">La oficina armó ' + (p.Revision !== b.Revision ? 'una revisión nueva (rev.' + esc(p.Revision) + ')' : 'el programa otra vez') +
+    (bajandoPrograma === id ? ': bajando…' : ': se baja cuando haya señal.') + '</div>';
+  if (b) s += '<div class="botones"><button class="primario grande" data-accion="verPrograma">📄 Ver el programa' + (nueva ? ' (rev.' + esc(b.Revision) + ')' : '') + '</button>' +
+    '<button data-accion="guardarPrograma">⬇ Guardar en Descargas</button></div>' +
+    '<p class="ayuda">Está guardado en la tablet: se ve aunque no haya señal.</p>';
+  else if (bajandoPrograma === id) s += '<p><b>Bajando el programa…</b>' + (p.Tamano ? ' (' + tamanoVer(p.Tamano) + ')' : '') + '</p>';
+  else s += '<div class="botones"><button class="primario" data-accion="bajarPrograma">⬇ Bajar el programa</button></div><p class="ayuda">Se baja solo cuando hay señal.</p>';
+  if (errorPrograma && bajandoPrograma !== id && (!b || nueva)) s += '<p class="ayuda">No se pudo bajar: ' + esc(errorPrograma) + '</p>';
+  return s + '</section>';
 }
 
 /** Saca de la tablet las operaciones que la oficina ya cerró y avisa cuáles. */
@@ -494,14 +575,19 @@ function vistaOperacion(o) {
   if (servicio && ui.pestana === 'inicial') ui.pestana = 'parte';
   const conDiseno = hayDiseno(v);
   if (!conDiseno && ui.pestana === 'diseno') ui.pestana = 'inicial';
+  // Programa: las que vienen de la oficina (las de servicio creadas en la tablet no tienen, salvo que la oficina lo arme).
+  const conPrograma = !v.CreadaEnCampo || !!(programas[v.Id] || bajados[v.Id]);
+  if (!conPrograma && ui.pestana === 'programa') ui.pestana = 'inicio';
   s += '<div class="pestanas">' + pest('inicio', pestInicio) + (servicio ? '' : pest('inicial', 'Checklist inicial')) +
     pest('parte', 'Parte') + (servicio ? '' : pest('final', 'Checklist final')) + pest('encuesta', 'Encuesta') +
-    (conDiseno ? pest('diseno', 'Diseño final' + (firmada(v.DisenoFinal) ? ' ✓' : '')) : '') + (servicio ? pest('final', 'Terminar') : '') + '</div>';
+    (conDiseno ? pest('diseno', 'Diseño final' + (firmada(v.DisenoFinal) ? ' ✓' : '')) : '') + (servicio ? pest('final', 'Terminar') : '') +
+    (conPrograma ? pest('programa', '📄 Programa') : '') + '</div>';
   if (ui.pestana === 'inicio') return s + vistaInicio(o) + pieSubir();
   if (servicio && ui.pestana === 'final') return s + vistaTerminarServicio(v) + pieSubir();
   if (ui.pestana === 'parte') return s + vistaParte(o) + pieSubir();
   if (ui.pestana === 'encuesta') return s + vistaEncuesta(o) + pieSubir();
   if (ui.pestana === 'diseno') return s + vistaDiseno(o) + pieSubir();
+  if (ui.pestana === 'programa') return s + vistaPrograma(o) + pieSubir();
 
   return s + (fin ? vistaFinal(o) : vistaInicial(o)) + pieSubir();
 }
@@ -1389,6 +1475,29 @@ const acciones = {
     pintar();
     const ins = document.querySelectorAll('input[data-k="Descripcion"]');
     if (ins.length) ins[ins.length - 1].focus();
+  },
+  async verPrograma() {
+    const id = opActual().base.Id;
+    // Con el service worker, la dirección de la página sirve el PDF guardado (anda sin señal y en el visor del navegador).
+    if (navigator.serviceWorker && navigator.serviceWorker.controller && urlBajado(id)) { window.open(urlBajado(id), '_blank'); return; }
+    const blob = await blobPrograma(id);
+    if (!blob) { avisar('El programa no está guardado en la tablet: bajalo con señal.', true); return; }
+    window.open(URL.createObjectURL(blob), '_blank');
+  },
+  async guardarPrograma() {
+    const id = opActual().base.Id;
+    const blob = await blobPrograma(id);
+    if (!blob) { avisar('El programa no está guardado en la tablet: bajalo con señal.', true); return; }
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = (bajados[id] && bajados[id].Nombre) || 'Programa.pdf';
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 60000);
+  },
+  async bajarPrograma() {
+    if (!navigator.onLine) { avisar('Sin señal: el programa se baja cuando haya.', true); return; }
+    if (!programas[opActual().base.Id]) await sincronizar(true);
+    await bajarProgramas(opActual().base.Id);
   },
   volverAlPrograma() {
     const v = opActual().loc;
