@@ -384,7 +384,8 @@ const Esquema = (() => {
 
   /**
    * d = { titulo, encabezado: [[etiqueta, valor]], items: calcular(...), pintarTexproil, punzados: [{TopeM, BaseM, Capa}],
-   *       casing: [{Od, Pulgadas, LibrajeLbPie, DesdeM, HastaM}], pbd, mostrarEncabezado }
+   *       casing: [{Od, Pulgadas, LibrajeLbPie, DesdeM, HastaM}], pbd, mostrarEncabezado,
+   *       serie: con la columna «N° de serie» a la derecha (diseño final; cada item trae .serie) }
    */
   function generar(d) {
     const e = escena(ANCHO);
@@ -394,23 +395,27 @@ const Esquema = (() => {
     if (d.mostrarEncabezado !== false) y = encabezado(e, d, y) + 20;
 
     const xTabla = MARGEN + ANCHO_COL_ESQUEMA, anchoTabla = ANCHO - MARGEN - xTabla;
-    const cols = [['Ítem', 64], ['Cant.', 72], ['Descripción', 0], ['OD\n(mm)', 84], ['ID\n(mm)', 84], ['Largo\n(m)', 104], ['Prof. base\n(m)', 118]];
+    const cols = d.serie
+      ? [['Ítem', 56], ['Cant.', 64], ['Descripción', 0], ['OD\n(mm)', 80], ['ID\n(mm)', 80], ['Largo\n(m)', 96], ['Prof. base\n(m)', 112], ['N° de\nserie', 150]]
+      : [['Ítem', 64], ['Cant.', 72], ['Descripción', 0], ['OD\n(mm)', 84], ['ID\n(mm)', 84], ['Largo\n(m)', 104], ['Prof. base\n(m)', 118]];
     cols[2][1] = anchoTabla - cols.reduce((a, c) => a + c[1], 0);
 
     // Como en la sarta del programa: el packer con su centro de gomas va en dos renglones (hasta el centro de gomas y «Resto de packer»).
     const renglones = [];
     const agregar = (celdas, fondo, resto) => {
       const lineas = cortar(celdas[2], TAM_TABLA, cols[2][1] - 16);
-      renglones.push({ celdas, lineas, alto: Math.max(ALTO_RENGLON_MIN, 14 + lineas.length * INTERLINEA_TABLA), fondo, resto });
+      const lineasSerie = d.serie && celdas[7] ? cortar(celdas[7], TAM_TABLA, cols[7][1] - 12) : [];
+      const n = Math.max(lineas.length, lineasSerie.length);
+      renglones.push({ celdas, lineas, lineasSerie, alto: Math.max(ALTO_RENGLON_MIN, 14 + n * INTERLINEA_TABLA), fondo, resto });
     };
     items.forEach(c => {
       const r = c.r, fondo = fondoCelda(colorDeItem(c));
       const od = formatear(r.OdMm), id = formatear(r.IdMm), largo = Number(r.LargoM) || 0;
       const cg = esPacker(r.TipoDibujo) && r.CentroGomasM !== null && r.CentroGomasM !== undefined && r.CentroGomasM !== '' ? Number(r.CentroGomasM) : null;
       if (c.centroProf !== null && cg !== null && cg < largo) {
-        agregar([String(c.numero), String(r.Cantidad || 1), r.Descripcion || '', od, id, formatear(cg, 2), formatear(c.centroProf, 2)], fondo, false);
-        agregar(['', '', 'Resto de packer', '', '', formatear(sumar(largo, -cg), 2), formatear(c.base, 2)], fondo, true);
-      } else agregar([String(c.numero), String(r.Cantidad || 1), r.Descripcion || '', od, id, formatear(largo, 2), formatear(c.base, 2)], fondo, false);
+        agregar([String(c.numero), String(r.Cantidad || 1), r.Descripcion || '', od, id, formatear(cg, 2), formatear(c.centroProf, 2), c.serie || ''], fondo, false);
+        agregar(['', '', 'Resto de packer', '', '', formatear(sumar(largo, -cg), 2), formatear(c.base, 2), ''], fondo, true);
+      } else agregar([String(c.numero), String(r.Cantidad || 1), r.Descripcion || '', od, id, formatear(largo, 2), formatear(c.base, 2), c.serie || ''], fondo, false);
     });
 
     const punzados = (d.punzados || []).slice().sort((a, b) => a.TopeM - b.TopeM);
@@ -517,9 +522,10 @@ const Esquema = (() => {
     renglones.forEach(r => {
       const tinta = r.resto ? hex('595959') : NEGRO;
       renglon(e, cols, x0, y, r.alto, fino, (i, xc, w) => {
-        if (i === 2) {
-          let yt = y + r.alto / 2 + 6 - (r.lineas.length - 1) * INTERLINEA_TABLA / 2;
-          r.lineas.forEach(l => { e.texto(xc + w / 2, yt, l, TAM_TABLA, tinta, false, 'middle', r.resto); yt += INTERLINEA_TABLA; });
+        if (i === 2 || (i === 7 && r.lineasSerie && r.lineasSerie.length > 1)) {
+          const ls = i === 2 ? r.lineas : r.lineasSerie;
+          let yt = y + r.alto / 2 + 6 - (ls.length - 1) * INTERLINEA_TABLA / 2;
+          ls.forEach(l => { e.texto(xc + w / 2, yt, l, TAM_TABLA, tinta, false, 'middle', r.resto); yt += INTERLINEA_TABLA; });
         } else if (r.celdas[i]) e.texto(xc + w / 2, y + r.alto / 2 + 6, r.celdas[i], TAM_TABLA, tinta, false, 'middle', r.resto);
       });
       y += r.alto;

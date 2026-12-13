@@ -6,7 +6,7 @@
  * Cuando hay señal: sube sólo lo que cambió y el servidor arma los PDF en Drive.
  * La dirección del servidor no está en este código: se carga una vez por tablet (link con #s=… o a mano).
  */
-const VERSION_APP = '1.4';
+const VERSION_APP = '1.5';
 const CAMPOS_ITEM = ['NumeroSerie', 'NotaSerie', 'Pinado', 'Carga', 'Utiliza', 'Regresa'];
 const CAMPOS_BACKUP = ['Descripcion', 'NumeroProducto', 'NumeroSerie', 'Nota', 'Carga', 'Utiliza', 'Regresa'];
 const CAMPOS_FINAL = ['Utiliza', 'Regresa'];
@@ -989,7 +989,9 @@ const referenciaDiseno = v => (v.DisenoFinal ? v.DisenoFinal.ReferenciaInicialM 
 /** Para editar: el diseño final de la operación o, la primera vez, una copia del esquema del programa. */
 function tomarDiseno(v) {
   if (!v.DisenoFinal) {
-    v.DisenoFinal = { ReferenciaInicialM: v.Esquema ? v.Esquema.ReferenciaInicialM : 0, Renglones: clonar(v.Esquema ? v.Esquema.Renglones : []),
+    // Cada renglón sabe qué renglón de la sarta es (Item) y arranca sin serie propia: muestra la del checklist hasta que el operador la cambie.
+    const renglones = clonar(v.Esquema ? v.Esquema.Renglones : []).map((r, n) => Object.assign(r, { Item: r.Item === undefined || r.Item === null ? n : r.Item, NumeroSerie: null }));
+    v.DisenoFinal = { ReferenciaInicialM: v.Esquema ? v.Esquema.ReferenciaInicialM : 0, Renglones: renglones,
       Observaciones: '', Fecha: hoy(), Operador: ses.nombre, Usuario: ses.usuario, RepresentanteCliente: '', FirmaOperador: '', FirmaCliente: '' };
   }
   return v.DisenoFinal;
@@ -997,7 +999,40 @@ function tomarDiseno(v) {
 
 function renglonNuevo() {
   return { Cantidad: 1, Provision: 'Texproil', Descripcion: '', Color: '', OdMm: null, IdMm: null, LargoM: 0, TipoDibujo: 'Generico',
-    CentroGomasM: null, ProfundidadBaseM: null, Agregado: true };
+    CentroGomasM: null, ProfundidadBaseM: null, Agregado: true, Item: null, NumeroSerie: null };
+}
+
+/**
+ * Qué renglón de la sarta del programa es cada renglón del diseño (null = agregado en el campo): por Item o, en los
+ * cargados antes, por la descripción en orden (igual que DisenoFinal.ItemsDelPrograma en la PC).
+ */
+function itemsDelPrograma(v, renglones) {
+  const prog = v.Esquema ? v.Esquema.Renglones : [];
+  let k = 0;
+  return renglones.map(r => {
+    if (r.Agregado) return null;
+    if (r.Item !== null && r.Item !== undefined && r.Item >= 0 && r.Item < prog.length) { k = r.Item + 1; return r.Item; }
+    let j = k;
+    while (j < prog.length && !igual(prog[j].Descripcion, r.Descripcion)) j++;
+    if (j >= prog.length) return null;
+    k = j + 1;
+    return j;
+  });
+}
+
+/** N° de serie que va por defecto en cada renglón: el del checklist de esa herramienta (con lo que se cargó en esta tablet). */
+function seriesDelChecklist(v, renglones) {
+  return itemsDelPrograma(v, renglones).map(j => {
+    if (j === null) return '';
+    const it = (v.Items || []).find(x => x.i === j);
+    return it ? String(it.NumeroSerie || '').trim() : '';
+  });
+}
+
+/** El N° de serie de cada renglón: el que escribió el operador o, si no, el del checklist. */
+function seriesDiseno(v, renglones) {
+  const def = seriesDelChecklist(v, renglones);
+  return renglones.map((r, n) => (r.NumeroSerie === null || r.NumeroSerie === undefined ? def[n] : String(r.NumeroSerie)));
 }
 
 /** El packer con centro de gomas va en dos renglones: hasta el centro de gomas y «Resto de packer». */
@@ -1008,6 +1043,7 @@ function editarRenglon(d, n, k, resto, valor) {
   if (!r) return;
   const dividido = packerDividido(r), largo = Number(r.LargoM) || 0, cg = Number(r.CentroGomasM) || 0;
   if (k === 'Descripcion') r.Descripcion = valor;
+  else if (k === 'NumeroSerie') r.NumeroSerie = valor;
   else if (k === 'Cantidad') r.Cantidad = Math.max(1, Math.round(numero(valor) || 1));
   else if (k === 'OdMm' || k === 'IdMm') r[k] = numero(valor);
   else if (k === 'Largo') {
@@ -1031,13 +1067,15 @@ function editarRenglon(d, n, k, resto, valor) {
 function dibujoDiseno(v) {
   const E = v.Esquema, renglones = renglonesDiseno(v);
   const items = Esquema.calcular(renglones, referenciaDiseno(v));
+  const series = seriesDiseno(v, renglones);
+  items.forEach((c, n) => { c.serie = series[n]; });
   const enc = E.Encabezado.slice();
   const packers = items.filter(i => Esquema.esPacker(i.r.TipoDibujo));
   const fij = p => Esquema.formatear(p.centroProf === null ? p.base : p.centroProf, 2) + ' m';
   if (packers.length === 1) enc.push([packers[0].centroProf === null ? 'Prof. de fijación packer' : 'Prof. packer (centro de gomas)', fij(packers[0])]);
   else if (packers.length > 1) enc.push(['Prof. de fijación packers', packers.map(p => 'ítem ' + p.numero + ': ' + fij(p)).join('   ·   ')]);
   return Esquema.generar({ encabezado: enc, items: items, largoBha: Esquema.largoBha(renglones), pintarTexproil: E.PintarTexproil,
-    punzados: E.Punzados, casing: E.Casing, pbd: E.PbdM });
+    punzados: E.Punzados, casing: E.Casing, pbd: E.PbdM, serie: true });
 }
 
 /** Mientras escribe: rehace el dibujo y las profundidades de los otros renglones sin rehacer la pantalla (no pierde el teclado). */
@@ -1056,12 +1094,24 @@ function refrescarDiseno() {
   });
   const bha = $('#esqBha');
   if (bha) bha.textContent = Esquema.formatear(Esquema.largoBha(renglonesDiseno(v)), 2);
+  // N° de serie: amarillo si es distinto del checklist y ↺ si el operador escribió el suyo.
+  const ren = renglonesDiseno(v), def = seriesDelChecklist(v, ren);
+  document.querySelectorAll('input[data-dk="NumeroSerie"]').forEach(inp => {
+    const n = Number(inp.dataset.dr), r = ren[n];
+    if (!r) return;
+    const propia = r.NumeroSerie !== null && r.NumeroSerie !== undefined;
+    inp.classList.toggle('manual', propia && !igual(r.NumeroSerie, def[n]));
+    const b = inp.parentElement.querySelector('button[data-drserie]');
+    if (b) b.hidden = !propia;
+  });
 }
 
 function vistaDiseno(o) {
   const v = o.loc, d = v.DisenoFinal;
   const items = Esquema.calcular(renglonesDiseno(v), referenciaDiseno(v));
-  let s = '<section class="tarjeta"><p class="ayuda">Es el esquema que se le mandó al cliente. Corregí lo que cambió en el pozo: largos, profundidades y descripciones; ' +
+  const defSerie = seriesDelChecklist(v, renglonesDiseno(v));
+  let s = '<section class="tarjeta"><p class="ayuda">Es el esquema que se le mandó al cliente. Corregí lo que cambió en el pozo: largos, profundidades, descripciones y N° de serie ' +
+    '(viene el del checklist; si escribís otro queda en amarillo y <b>↺</b> vuelve al del checklist); ' +
     'con <b>＋</b> agregás una fila debajo (elegí qué herramienta es, para que se dibuje). La profundidad se calcula sola con los largos; si escribís una, ' +
     'queda fija y las de abajo siguen desde ahí (<b>↺</b> la vuelve a calcular). Al final firman el operador y el representante del cliente y se arma el PDF.</p>' +
     '<div class="op-pie">' + (d ? '<span class="chip pend">Modificado en la tablet</span>' : '<span class="chip ok">Igual al programa</span>') +
@@ -1070,8 +1120,8 @@ function vistaDiseno(o) {
 
   const celda = (n, k, valor, attrs) => '<input data-dr="' + n + '" data-dk="' + k + '"' + (attrs || '') + ' value="' + esc(valor) + '">';
   const num = (n, k, valor, extra) => celda(n, k, valor, ' inputmode="decimal" autocomplete="off"' + (extra || ''));
-  let t = '<div class="tabla-diseno"><table><colgroup><col class="c-n"><col class="c-cant"><col><col class="c-mm"><col class="c-mm"><col class="c-m"><col class="c-prof"><col class="c-tipo"><col class="c-acc"></colgroup><thead><tr><th>Ítem</th><th>Cant.</th><th>Descripción</th><th>OD (mm)</th><th>ID (mm)</th><th>Largo (m)</th><th>Prof. base (m)</th><th>Tipo</th><th></th></tr></thead><tbody>' +
-    '<tr class="agregar"><td colspan="9"><button data-drnueva="0">＋ Fila arriba de todo</button></td></tr>';
+  let t = '<div class="tabla-diseno"><table><colgroup><col class="c-n"><col class="c-cant"><col><col class="c-mm"><col class="c-mm"><col class="c-m"><col class="c-prof"><col class="c-serie"><col class="c-tipo"><col class="c-acc"></colgroup><thead><tr><th>Ítem</th><th>Cant.</th><th>Descripción</th><th>OD (mm)</th><th>ID (mm)</th><th>Largo (m)</th><th>Prof. base (m)</th><th>N° de serie</th><th>Tipo</th><th></th></tr></thead><tbody>' +
+    '<tr class="agregar"><td colspan="10"><button data-drnueva="0">＋ Fila arriba de todo</button></td></tr>';
   items.forEach((c, n) => {
     const r = c.r, color = Esquema.colorDe(r, v.Esquema.PintarTexproil);
     const fondo = color ? ' style="background:#' + color + '33"' : '';
@@ -1081,16 +1131,22 @@ function vistaDiseno(o) {
     const auto = manual ? '<button class="auto" data-drauto="' + n + '" title="Volver a calcularla con los largos">↺</button>' : '';
     const acciones = '<td class="acc"><button data-drnueva="' + (n + 1) + '" title="Agregar una fila debajo">＋</button><button class="quitar" data-drquitar="' + n + '" title="Quitar">✕</button></td>';
     const dividido = packerDividido(r);
+    const propia = r.NumeroSerie !== null && r.NumeroSerie !== undefined;
+    const serie = propia ? String(r.NumeroSerie) : defSerie[n];
+    const serieManual = propia && !igual(serie, defSerie[n]);
+    const celdaSerie = '<td class="prof">' + celda(n, 'NumeroSerie', serie, ' autocomplete="off"' + (serieManual ? ' class="manual"' : '') +
+      (defSerie[n] ? ' title="En el checklist: ' + esc(defSerie[n]) + '"' : '')) +
+      '<button class="auto" data-drserie="' + n + '"' + (propia ? '' : ' hidden') + ' title="Volver al N° de serie del checklist' + (defSerie[n] ? ' (' + esc(defSerie[n]) + ')' : '') + '">↺</button></td>';
     t += '<tr class="' + (r.Agregado ? 'nueva' : '') + '"><td class="n"' + fondo + '>' + c.numero + '</td><td>' + num(n, 'Cantidad', r.Cantidad, ' class="corto"') + '</td>' +
       '<td' + fondo + '>' + celda(n, 'Descripcion', r.Descripcion, ' placeholder="Descripción"') + '</td>' +
       '<td>' + num(n, 'OdMm', editable(r.OdMm), ' class="corto"') + '</td><td>' + num(n, 'IdMm', editable(r.IdMm), ' class="corto"') + '</td>' +
       '<td>' + num(n, 'Largo', editable(dividido ? r.CentroGomasM : r.LargoM)) + '</td>' +
       '<td class="prof">' + num(n, 'Prof', editable(dividido ? c.centroProf : c.base), manual ? ' class="manual"' : '') + (dividido ? '' : auto) + '</td>' +
-      '<td>' + tipo + '</td>' + acciones + '</tr>';
+      celdaSerie + '<td>' + tipo + '</td>' + acciones + '</tr>';
     if (dividido)
       t += '<tr class="resto' + (r.Agregado ? ' nueva' : '') + '"><td' + fondo + '></td><td></td><td' + fondo + '><i>Resto de packer</i></td><td></td><td></td>' +
         '<td>' + num(n, 'Largo', editable(redondear(Number(r.LargoM) - Number(r.CentroGomasM))), ' data-resto="1"') + '</td>' +
-        '<td class="prof">' + num(n, 'Prof', editable(c.base), ' data-resto="1"' + (manual ? ' class="manual"' : '')) + auto + '</td><td></td><td></td></tr>';
+        '<td class="prof">' + num(n, 'Prof', editable(c.base), ' data-resto="1"' + (manual ? ' class="manual"' : '')) + auto + '</td><td></td><td></td><td></td></tr>';
   });
   t += '</tbody></table></div><p class="ayuda">Largo total BHA (sin tubería): <b id="esqBha">' + Esquema.formatear(Esquema.largoBha(renglonesDiseno(v)), 2) + '</b> m</p>';
   s += '<h3>Diseño final</h3><section class="tarjeta">' + t + '</section>';
@@ -1332,6 +1388,7 @@ function clic(b) {
     if (!r || !confirm('¿Quitar «' + (r.Descripcion || 'renglón ' + (n + 1)) + '» del diseño final?')) return;
     cambio(v => { tomarDiseno(v).Renglones.splice(n, 1); }); pintar(); return;
   }
+  if (d.drserie !== undefined) { cambio(v => { const r = tomarDiseno(v).Renglones[Number(d.drserie)]; if (r) r.NumeroSerie = null; }); pintar(); return; }
   if (d.drauto !== undefined) { cambio(v => { const r = tomarDiseno(v).Renglones[Number(d.drauto)]; if (r) r.ProfundidadBaseM = null; }); pintar(); return; }
   if (d.accion && acciones[d.accion]) acciones[d.accion](b);
 }
