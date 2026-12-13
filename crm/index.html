@@ -1,0 +1,31 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#0B4F71">
+  <meta name="robots" content="noindex, nofollow">
+  <title>Texproil · CRM</title>
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" href="icono-192.png">
+  <link rel="apple-touch-icon" href="icono-192.png">
+  <link rel="stylesheet" href="estilo.css">
+</head>
+<body>
+  <header id="barra">
+    <img src="logo.png" alt="" class="logo">
+    <div class="titulo">CRM</div>
+    <div id="estado" class="estado"></div>
+  </header>
+  <div id="aviso" class="aviso oculto"></div>
+  <main id="app"></main>
+  <nav id="menu" class="menu-pie oculto">
+    <a href="#hacer" data-v="hacer"><span class="ico">✅</span>Para hacer</a>
+    <a href="#clientes" data-v="clientes"><span class="ico">🏢</span>Clientes</a>
+    <a href="#pipeline" data-v="pipeline"><span class="ico">📊</span>Pipeline</a>
+    <a href="#cotizaciones" data-v="cotizaciones"><span class="ico">📄</span>Cotizaciones</a>
+  </nav>
+  <div id="modal" class="modal oculto"></div>
+  <script src="app.js"></script>
+</body>
+</html>

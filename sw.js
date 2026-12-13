@@ -1,5 +1,5 @@
 // Guarda la página en la tablet para que abra sin señal. Al cambiar la página, subir VERSION (tools\publicar-campo.ps1 lo hace solo).
-const VERSION = 'campo-20261211-180343';
+const VERSION = 'campo-20261213-183925';
 const ARCHIVOS = ['./', 'index.html', 'esquema.js', 'app.js', 'estilo.css', 'manifest.webmanifest', 'logo.png', 'icono-192.png', 'icono-512.png'];
 
 self.addEventListener('install', e => {
@@ -9,8 +9,10 @@ self.addEventListener('install', e => {
 });
 
 self.addEventListener('activate', e => {
-  // otc-programas: los PDF del programa que bajó la tablet (no son de la página, quedan al actualizarla).
-  e.waitUntil(caches.keys().then(ks => Promise.all(ks.filter(k => k !== VERSION && k !== 'otc-programas').map(k => caches.delete(k)))).then(() => self.clients.claim()));
+  // Sólo las copias viejas de esta página: otc-programas (los PDF del programa que bajó la tablet) y las de la página del CRM
+  // (crm-…, en el mismo sitio) quedan.
+  e.waitUntil(caches.keys().then(ks => Promise.all(ks.filter(k => k !== VERSION && k !== 'otc-programas' && !k.startsWith('crm-')).map(k => caches.delete(k))))
+    .then(() => self.clients.claim()));
 });
 
 self.addEventListener('message', e => { if (e.data === 'actualizar') self.skipWaiting(); });
