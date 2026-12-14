@@ -7,21 +7,21 @@
  * así no pisa lo que cambian en la PC al mismo tiempo.
  * La dirección del servidor no está en este código: se carga una vez por celular (link con #s=… o a mano).
  */
-const VERSION_APP = '1.1';
+const VERSION_APP = '1.2';
 const ETAPAS = ['Enviada', 'En seguimiento', 'En negociación', 'Esperando OC'];
 const TIPOS = ['Llamada', 'Visita', 'Reunión', 'Mail', 'WhatsApp', 'Reclamo', 'Cotización', 'Nota'];
 const PENDIENTE = 'Pendiente', GANADA = 'Ganada', EN_PARTE = 'Ganada en parte', PERDIDA = 'Perdida', ANULADA = 'Anulada';
 // No se ganó ni se perdió: el cliente la incluyó en otra cotización (Motivo «Incluida en la 2026-0431», como en la PC).
-const REEMPLAZADA = 'Reemplazada', INCLUIDA_EN = 'Incluida en la ';
-const motivoReemplazo = n => (String(n || '').trim() ? INCLUIDA_EN + String(n).trim() : 'Incluida en otra cotización');
-const numeroReemplazo = m => (String(m || '').trim().toLowerCase().startsWith(INCLUIDA_EN.toLowerCase()) ? String(m).trim().slice(INCLUIDA_EN.length).trim() : '');
+const RECOTIZADA = 'Recotizada', INCLUIDA_EN = 'Incluida en la ';
+const motivoRecotizada = n => (String(n || '').trim() ? INCLUIDA_EN + String(n).trim() : 'Incluida en otra cotización');
+const numeroRecotizada = m => (String(m || '').trim().toLowerCase().startsWith(INCLUIDA_EN.toLowerCase()) ? String(m).trim().slice(INCLUIDA_EN.length).trim() : '');
 const OTRO = 'Otro';
 const SERVICIO_REALIZADO = 'Servicio ya realizado (para la OC)';
 const MOTIVOS_PERDIDA = ['Precio', 'Plazo de entrega', 'Competencia', 'El cliente no compró', 'Cambio de diseño', OTRO];
 const MOTIVOS_GANADA = ['Mejor precio', 'Plazo de entrega / stock', 'Calidad / confianza', 'Relación con el cliente', 'Único proveedor', SERVICIO_REALIZADO, OTRO];
 const DIAS_SIN_RESPUESTA = 15;
 const TABLAS = ['contactos', 'seguimientos', 'cotizaciones'];
-const COLOR_ETAPA = { 'Enviada': '#64748b', 'En seguimiento': '#2563eb', 'En negociación': '#7c3aed', 'Esperando OC': '#c2410c', 'Ganadas': '#047857', 'Perdidas': '#b91c1c', 'Reemplazadas': '#57534e' };
+const COLOR_ETAPA = { 'Enviada': '#64748b', 'En seguimiento': '#2563eb', 'En negociación': '#7c3aed', 'Esperando OC': '#c2410c', 'Ganadas': '#047857', 'Perdidas': '#b91c1c', 'Recotizadas': '#57534e' };
 
 // ------------------------------------------------------------ utilidades
 
@@ -139,7 +139,8 @@ function aLocal(tabla, f, parcial) {
     ['RazonSocial', 'Operadora', 'Sucursal', 'CondicionPago', 'Motivo', 'Notas', 'Archivo', 'ArchivoNombre', 'ModificadoPor'].forEach(k => pon(k, txt));
     pon('Fecha', dia); pon('FechaEstado', dia); pon('FechaEtapa', dia);
     pon('Etapa', txt);
-    pon('Estado', v => txt(v) || PENDIENTE);
+    // «Reemplazada» fue el primer nombre de «Recotizada» (1.0.16): se lee igual.
+    pon('Estado', v => (txt(v) === 'Reemplazada' ? RECOTIZADA : txt(v) || PENDIENTE));
     pon('Moneda', v => txt(v) || 'USD');
     pon('Revision', v => Number(v) || 0);
     if (!parcial || 'Renglones' in f) {
@@ -602,7 +603,7 @@ function vistaPipeline(app) {
     if (palabras.length && !palabras.every(p => normal(c.Id + ' ' + c.RazonSocial + ' ' + c.Operadora + ' ' + c.Notas + ' ' +
       c.Renglones.map(r => r.Articulo + ' ' + r.Codigo + ' ' + r.Detalle).join(' ')).indexOf(p) >= 0)) return false;
     if (abierta(c)) return !desde || !c.Fecha || c.Fecha >= desde;
-    if (!(esGanada(c) || c.Estado === PERDIDA || c.Estado === REEMPLAZADA)) return false;
+    if (!(esGanada(c) || c.Estado === PERDIDA || c.Estado === RECOTIZADA)) return false;
     return (c.FechaEstado || c.Fecha || '') >= desdeCerradas;
   };
   const l = datos.cotizaciones.filter(entra);
@@ -611,7 +612,7 @@ function vistaPipeline(app) {
   const recientes = t => t.sort((a, b) => (b.FechaEstado || b.Fecha || '').localeCompare(a.FechaEstado || a.Fecha || ''));
   columnas.push({ nombre: 'Ganadas', tarjetas: recientes(l.filter(esGanada)) });
   columnas.push({ nombre: 'Perdidas', tarjetas: recientes(l.filter(c => c.Estado === PERDIDA)) });
-  columnas.push({ nombre: 'Reemplazadas', tarjetas: recientes(l.filter(c => c.Estado === REEMPLAZADA)) });
+  columnas.push({ nombre: 'Recotizadas', tarjetas: recientes(l.filter(c => c.Estado === RECOTIZADA)) });
   const col = columnas.find(c => c.nombre === ui.etapa) || columnas[0];
   const total = t => { const u = t.filter(c => !enPesos(c)).reduce((s, c) => s + c.Total, 0), p = t.filter(enPesos).reduce((s, c) => s + c.Total, 0);
     return 'USD ' + numero(u, 0) + (p ? ' + $ ' + numero(p, 0) : ''); };
@@ -621,10 +622,10 @@ function vistaPipeline(app) {
     '<input class="buscar" id="busq" type="search" placeholder="Buscar N°, cliente o artículo…" value="' + esc(ui.busqPip) + '">' +
     '<div class="filtros">' + columnas.map(c => '<button data-e="' + esc(c.nombre) + '" class="' + (c === col ? 'activo' : '') + '"' +
       (c === col ? ' style="background:' + COLOR_ETAPA[c.nombre] + ';border-color:' + COLOR_ETAPA[c.nombre] + '"' : '') + '>' + esc(c.nombre) + '<span class="n">' + c.tarjetas.length + '</span></button>').join('') + '</div>' +
-    '<div class="resumen">' + esc(col.nombre) + ': ' + col.tarjetas.length + ' · ' + esc(total(col.tarjetas)) + (col.nombre === 'Ganadas' || col.nombre === 'Perdidas' || col.nombre === 'Reemplazadas' ? ' (últimos 30 días)' : '') + '</div>';
+    '<div class="resumen">' + esc(col.nombre) + ': ' + col.tarjetas.length + ' · ' + esc(total(col.tarjetas)) + (col.nombre === 'Ganadas' || col.nombre === 'Perdidas' || col.nombre === 'Recotizadas' ? ' (últimos 30 días)' : '') + '</div>';
   if (!col.tarjetas.length) html += '<div class="vacio">Ninguna en «' + esc(col.nombre) + '».</div>';
   html += col.tarjetas.map(c => htmlCotizacion(c, prox)).join('');
-  html += '<p class="ayuda">Tocá una cotización para pasarla de etapa o darla por ganada, perdida o reemplazada (el cliente la incluyó en otra). Franja roja: la próxima acción está vencida · ámbar: más de 15 días sin respuesta ni próxima acción.</p>';
+  html += '<p class="ayuda">Tocá una cotización para pasarla de etapa o darla por ganada, perdida o recotizada (el cliente la incluyó en otra). Franja roja: la próxima acción está vencida · ámbar: más de 15 días sin respuesta ni próxima acción.</p>';
   app.innerHTML = html;
   app.querySelectorAll('[data-e]').forEach(b => { b.onclick = () => { ui.etapa = b.dataset.e; pintar(); }; });
   $('#meses').onchange = () => { ui.meses = Number($('#meses').value); pintar(); };
@@ -636,7 +637,7 @@ function vistaPipeline(app) {
 
 function vistaCotizaciones(app) {
   const palabras = normal(ui.busqCot).split(' ').filter(Boolean);
-  const filtros = { 'Pendientes': abierta, 'Ganadas': esGanada, 'Perdidas': c => c.Estado === PERDIDA, 'Reemplazadas': c => c.Estado === REEMPLAZADA, 'Todas': () => true };
+  const filtros = { 'Pendientes': abierta, 'Ganadas': esGanada, 'Perdidas': c => c.Estado === PERDIDA, 'Recotizadas': c => c.Estado === RECOTIZADA, 'Todas': () => true };
   const prox = proximos();
   const l = datos.cotizaciones.filter(c => filtros[ui.filtroCot](c) && (!palabras.length || palabras.every(p => normal(c.Id + ' ' + c.RazonSocial + ' ' + c.Operadora + ' ' +
     c.Notas + ' ' + c.Renglones.map(r => r.Articulo + ' ' + r.Codigo + ' ' + r.Detalle).join(' ')).indexOf(p) >= 0)))
@@ -665,11 +666,11 @@ function vistaCotizacion(app, r) {
     '<div class="tarjeta"><div class="cabecera"><h2>' + esc(numeroTexto(c)) + '</h2><span class="monto" style="font-size:19px;font-weight:700;color:var(--azul)">' + esc(monto(c)) + '</span></div>' +
     '<div class="datos">' + dato('Cliente', clienteDe(c)) + dato('Fecha', fechaVer(c.Fecha)) + dato('Razón social', c.RazonSocial !== clienteDe(c) ? c.RazonSocial : '') +
     dato('Sucursal', c.Sucursal) + dato('Condición de pago', c.CondicionPago) + dato('Estado', estado) + dato('Motivo', c.Motivo) +
-    dato('Incluye', datos.cotizaciones.filter(x => x.Estado === REEMPLAZADA && numeroReemplazo(x.Motivo) === c.Id).map(numeroTexto).join(', ')) + '</div>' +
+    dato('Incluye', datos.cotizaciones.filter(x => x.Estado === RECOTIZADA && numeroRecotizada(x.Motivo) === c.Id).map(numeroTexto).join(', ')) + '</div>' +
     (c.Notas ? '<p class="ayuda" style="white-space:pre-wrap">' + esc(c.Notas) + '</p>' : '') +
     (c._pend ? '<p><span class="chip pend">cambios sin subir</span></p>' : '') + '</div>' +
-    '<div class="botones">' + (abierta(c) ? '<button class="primario" id="etapa">Cambiar etapa</button><button id="ganada">Ganada…</button><button id="perdida">Perdida…</button><button id="reemplazada">Reemplazada…</button>'
-      : '<button id="reabrir">Volver a pendiente</button>' + (c.Estado === REEMPLAZADA ? '<button id="reemplazada">Cambiar en cuál se incluyó…</button>'
+    '<div class="botones">' + (abierta(c) ? '<button class="primario" id="etapa">Cambiar etapa</button><button id="ganada">Ganada…</button><button id="perdida">Perdida…</button><button id="recotizada">Recotizada…</button>'
+      : '<button id="reabrir">Volver a pendiente</button>' + (c.Estado === RECOTIZADA ? '<button id="recotizada">Cambiar en cuál se incluyó…</button>'
         : c.Estado !== ANULADA ? '<button id="motivo">Cambiar motivo…</button>' : '')) +
     '<button id="nSeg">＋ Seguimiento</button>' + (c.Archivo || c.ArchivoNombre ? '<button id="pdf">📄 Ver PDF</button>' : '') + '</div>' +
     '<h3>Renglones (' + c.Renglones.length + ')</h3><div class="tarjeta">' +
@@ -683,7 +684,7 @@ function vistaCotizacion(app, r) {
   if ($('#ganada')) $('#ganada').onclick = () => cerrar(true);
   if ($('#perdida')) $('#perdida').onclick = () => cerrar(false);
   if ($('#motivo')) $('#motivo').onclick = () => cerrar(esGanada(c));
-  if ($('#reemplazada')) $('#reemplazada').onclick = () => elegirReemplazo(c);
+  if ($('#recotizada')) $('#recotizada').onclick = () => elegirRecotizada(c);
   if ($('#reabrir')) $('#reabrir').onclick = () => elegirEtapa(c);
   $('#nSeg').onclick = () => ir('seg/nuevo?cliente=' + encodeURIComponent(clienteDe(c)) + '&cot=' + encodeURIComponent(c.Id));
   if ($('#pdf')) $('#pdf').onclick = () => verPdf(c);
@@ -741,14 +742,14 @@ function elegirCierre(c, ganada) {
   };
 }
 
-/** Reemplazada: no se ganó ni se perdió, el cliente la incluyó en otra cotización (se elige en cuál, de las del mismo cliente). */
-function elegirReemplazo(c) {
+/** Recotizada: no se ganó ni se perdió, el cliente la incluyó en otra cotización (se elige en cuál, de las del mismo cliente). */
+function elegirRecotizada(c) {
   const cli = normal(clienteDe(c));
-  const cands = datos.cotizaciones.filter(x => x.Id !== c.Id && x.Estado !== ANULADA && x.Estado !== REEMPLAZADA && normal(clienteDe(x)) === cli)
+  const cands = datos.cotizaciones.filter(x => x.Id !== c.Id && x.Estado !== ANULADA && x.Estado !== RECOTIZADA && normal(clienteDe(x)) === cli)
     .sort((a, b) => (b.Fecha || '').localeCompare(a.Fecha || '') || b.Id.localeCompare(a.Id)).slice(0, 80);
-  const previo = numeroReemplazo(c.Motivo);
+  const previo = numeroRecotizada(c.Motivo);
   const libre = previo && !cands.some(x => x.Id === previo);
-  modal('<h2>Cotización reemplazada</h2><div class="ayuda">' + esc(numeroTexto(c) + ' · ' + clienteDe(c) + ' · ' + monto(c)) + '</div>' +
+  modal('<h2>Cotización recotizada</h2><div class="ayuda">' + esc(numeroTexto(c) + ' · ' + clienteDe(c) + ' · ' + monto(c)) + '</div>' +
     '<p class="ayuda">No se ganó ni se perdió: el cliente la incluyó en otra cotización. No cuenta en lo cotizado, ganado ni perdido.</p>' +
     '<label>¿En qué cotización se incluyó?<select id="rNumero"><option value="">(no sé / otra)</option>' +
       cands.map(x => '<option value="' + esc(x.Id) + '"' + (x.Id === previo ? ' selected' : '') + '>' + esc(numeroTexto(x) + ' · ' + fechaVer(x.Fecha) + ' · ' + monto(x, 0)) + '</option>').join('') +
@@ -756,13 +757,13 @@ function elegirReemplazo(c) {
     '<div class="botones fin"><button id="rCancelar">Cancelar</button><button id="rAceptar" class="primario">Aceptar</button></div>');
   $('#rCancelar').onclick = cerrarModal;
   $('#rAceptar').onclick = () => {
-    const m = motivoReemplazo($('#rNumero').value);
+    const m = motivoRecotizada($('#rNumero').value);
     cerrarModal();
-    if (c.Estado === REEMPLAZADA && m === c.Motivo) return;
-    const f = { Id: c.Id, Estado: REEMPLAZADA, Motivo: m };
-    if (c.Estado !== REEMPLAZADA) f.FechaEstado = hoy();
+    if (c.Estado === RECOTIZADA && m === c.Motivo) return;
+    const f = { Id: c.Id, Estado: RECOTIZADA, Motivo: m };
+    if (c.Estado !== RECOTIZADA) f.FechaEstado = hoy();
     guardar('cotizaciones', f);
-    avisar(numeroTexto(c) + ': reemplazada');
+    avisar(numeroTexto(c) + ': recotizada');
     pintar();
   };
 }
