@@ -6,7 +6,7 @@
  * Cuando hay señal: sube sólo lo que cambió y el servidor arma los PDF en Drive.
  * La dirección del servidor no está en este código: se carga una vez por tablet (link con #s=… o a mano).
  */
-const VERSION_APP = '1.5';
+const VERSION_APP = '1.6';
 const CAMPOS_ITEM = ['NumeroSerie', 'NotaSerie', 'Pinado', 'Carga', 'Utiliza', 'Regresa'];
 const CAMPOS_BACKUP = ['Descripcion', 'NumeroProducto', 'NumeroSerie', 'Nota', 'Carga', 'Utiliza', 'Regresa'];
 const CAMPOS_FINAL = ['Utiliza', 'Regresa'];
@@ -239,7 +239,158 @@ function aplicar(vista, c) {
 }
 
 const pendiente = o => !!o && (!!o.nueva || diferencias(o.base, o.loc).hay || !!(o.pdfFallidos && o.pdfFallidos.length));
-const cantPendientes = () => Object.values(ops).filter(pendiente).length;
+const cantPendientes = () => Object.values(ops).filter(pendiente).length + firmasSinSubir();
+
+// ------------------------------------------------------------ eventos para leer y firmar
+
+/*
+ * La oficina difunde un evento y cada operador lo lee y firma que lo entendió. Se baja con las operaciones, se puede leer y firmar
+ * sin señal y la firma sube cuando vuelve. Los textos van en localStorage (por usuario) y las fotos en la caché del navegador.
+ */
+const CACHE_EVENTOS = 'otc-eventos';
+let eventos = {};   // id → { Id, Numero, Version, Revision, Titulo, DifundidoPor, DifundidoEl, FirmadoEl, Contenido, Firma, FirmaEl, Aviso }
+const claveEventos = () => 'eventos.' + String(ses.usuario).toLowerCase();
+const cargarEventos = () => { eventos = ses ? almacen.leer(claveEventos(), {}) : {}; };
+const guardarEventos = () => { if (ses) almacen.escribir(claveEventos(), eventos); };
+cargarEventos();
+const faltaFirmar = e => !e.FirmadoEl && !e.Firma;
+const firmasSinSubir = () => Object.values(eventos).filter(e => e.Firma && !e.FirmadoEl).length;
+
+const urlsFotos = {};   // dirección de la foto en la caché → dirección para mostrarla
+const urlFoto = (e, n) => new URL('evento/' + encodeURIComponent(e.Id) + '/' + e.Version + '/' + n, location.href).href;
+
+async function borrarFotos(id, menosVersion) {
+  const base = new URL('evento/' + encodeURIComponent(id) + '/', location.href).href;
+  Object.keys(urlsFotos).filter(u => u.startsWith(base) && !(menosVersion && u.startsWith(base + menosVersion + '/'))).forEach(u => { URL.revokeObjectURL(urlsFotos[u]); delete urlsFotos[u]; });
+  if (!('caches' in window)) return;
+  const c = await caches.open(CACHE_EVENTOS);
+  for (const r of await c.keys()) if (r.url.startsWith(base) && !(menosVersion && r.url.startsWith(base + menosVersion + '/'))) await c.delete(r);
+}
+
+/** Sube las firmas hechas sin señal. Devuelve false si no hubo conexión. */
+async function subirFirmas() {
+  for (const e of Object.values(eventos)) {
+    if (!e.Firma || e.FirmadoEl) continue;
+    try {
+      const r = await llamar('firmarEvento', { id: e.Id, version: e.Version, firma: e.Firma, firmadoEl: e.FirmaEl });
+      e.FirmadoEl = r.firmadoEl; delete e.Firma; delete e.FirmaEl; e.Aviso = '';
+    } catch (x) {
+      if (x.codigo === 'RED') return false;
+      if (x.codigo === 'SESION') throw x;
+      if (x.codigo === 'NO_EXISTE') { delete eventos[e.Id]; avisar('La oficina sacó el evento «' + e.Titulo + '»: ya no hace falta firmarlo.'); }
+      else if (x.codigo === 'CAMBIO') {
+        // La oficina lo corrigió después de que lo leyó: se baja otra vez y se firma de nuevo.
+        delete e.Firma; delete e.FirmaEl; e.Version = 0; e.Aviso = x.message;
+        avisar(x.message, true);
+      } else e.Aviso = 'No se pudo subir la firma: ' + x.message;
+    }
+    guardarEventos();
+  }
+  return true;
+}
+
+/** `lista`: los eventos difundidos a este usuario (viene con las operaciones). Sólo se pide el contenido de los nuevos o corregidos. */
+async function bajarEventos(lista) {
+  if (!lista) return;   // servidor anterior a la difusión
+  let datos = lista;
+  // También si el navegador borró las fotos para hacer lugar.
+  const sinFotos = new Set();
+  if ('caches' in window) for (const e of Object.values(eventos))
+    if (e.Contenido && (e.Contenido.Imagenes || []).length && !urlsFotos[urlFoto(e, 0)] && !await caches.match(urlFoto(e, 0))) sinFotos.add(e.Id);
+  const falta = e => { const t = eventos[e.Id]; return !t || !t.Contenido || t.Version !== e.Version || sinFotos.has(e.Id); };
+  if (lista.some(falta)) {
+    const tengo = {};
+    lista.forEach(e => { if (!falta(e)) tengo[e.Id] = e.Version; });
+    datos = (await llamar('eventosCampo', { tengo: tengo })).eventos;
+  }
+  const vigentes = new Set(), nuevos = [];
+  for (const e of datos) {
+    vigentes.add(e.Id);
+    const t = eventos[e.Id] || {};
+    const c = e.Contenido;
+    if (c) {
+      for (let n = 0; n < (c.Imagenes || []).length; n++) {
+        const blob = await (await fetch(c.Imagenes[n].Datos)).blob();
+        delete c.Imagenes[n].Datos;
+        urlsFotos[urlFoto(e, n)] = URL.createObjectURL(blob);
+        if ('caches' in window) await (await caches.open(CACHE_EVENTOS)).put(urlFoto(e, n), new Response(blob, { headers: { 'Content-Type': blob.type } }));
+      }
+      await borrarFotos(e.Id, e.Version);
+      if (ui.evento === e.Id && t.Version !== e.Version) ui.leyo = false;
+      if (!e.FirmadoEl && t.Version !== e.Version) nuevos.push(e.Titulo);
+    }
+    // La firma que todavía no subió se mantiene, salvo que el evento haya cambiado.
+    const otro = t.Version !== e.Version;
+    eventos[e.Id] = Object.assign({}, e, { Contenido: c || t.Contenido, Aviso: c && otro ? (t.Version !== undefined ? 'La oficina corrigió el evento: leelo de nuevo.' : t.Aviso || '') : t.Aviso || '' },
+      t.Firma && !otro && !e.FirmadoEl ? { Firma: t.Firma, FirmaEl: t.FirmaEl } : {});
+    if (e.FirmadoEl) eventos[e.Id].Aviso = '';
+  }
+  for (const id of Object.keys(eventos)) if (!vigentes.has(id) && !(eventos[id].Firma && !eventos[id].FirmadoEl)) {
+    delete eventos[id];
+    await borrarFotos(id);
+    if (ui.vista === 'evento' && ui.evento === id) ui.vista = 'lista';
+  }
+  guardarEventos();
+  if (nuevos.length) avisar(nuevos.length === 1 ? 'Evento nuevo para leer y firmar: ' + nuevos[0] : nuevos.length + ' eventos nuevos para leer y firmar.');
+  abrirEventoDelLink();
+}
+
+/** El link del aviso trae el evento (&e=…): se abre apenas está bajado. */
+function abrirEventoDelLink() {
+  const id = almacen.leer('abrirEvento', '');
+  if (!id || !ses || !eventos[id]) return;
+  almacen.borrar('abrirEvento');
+  ui.vista = 'evento'; ui.evento = id; ui.leyo = false;
+  pintar(); window.scrollTo(0, 0);
+}
+
+/** Arriba de las operaciones: los que faltan firmar, bien visibles, y los ya firmados. */
+function vistaEventos() {
+  const l = Object.values(eventos).filter(e => e.Contenido);
+  if (!l.length) return '';
+  const faltan = l.filter(faltaFirmar), firmados = l.filter(e => !faltaFirmar(e));
+  const boton = e => '<button class="op evento' + (faltaFirmar(e) ? ' falta' : '') + '" data-evento="' + esc(e.Id) + '"><div class="op-pozo">' + esc(e.Titulo) + '</div>' +
+    '<div class="op-datos">' + esc([e.Contenido.Tipo, e.Contenido.Lugar].filter(Boolean).join(' · ')) + '</div><div class="op-pie">' +
+    (e.FirmadoEl ? '<span class="chip ok">✓ Firmado el ' + esc(e.FirmadoEl) + '</span>' : e.Firma ? '<span class="chip pend">Firmado · sin subir</span>' : '<span class="chip pend">Falta leer y firmar</span>') +
+    (e.Aviso ? '<span class="chip error">' + esc(e.Aviso) + '</span>' : '') + '</div></button>';
+  return (faltan.length ? '<h3>📢 Eventos para leer y firmar (' + faltan.length + ')</h3>' + faltan.map(boton).join('') : '') +
+    (firmados.length ? '<details class="firmados"><summary>Eventos que ya firmaste (' + firmados.length + ')</summary>' + firmados.map(boton).join('') + '</details>' : '');
+}
+
+function vistaEvento(e) {
+  const c = e.Contenido;
+  const parrafos = t => '<p class="texto">' + esc(t) + '</p>';
+  const lista = t => '<ul class="lista">' + String(t || '').split(/\r?\n/).map(x => x.replace(/^\s*[-•*·]\s*/, '').trim()).filter(Boolean).map(x => '<li>' + esc(x) + '</li>').join('') + '</ul>';
+  let s = '<div class="cabecera"><button data-ir="lista">‹ Volver</button><span class="chip etapa">Evento N° ' + esc(e.Numero) + ' · rev. ' + String(e.Revision).padStart(2, '0') + '</span></div>';
+  if (e.Aviso) s += '<div class="alerta suave">' + esc(e.Aviso) + '</div>';
+  s += '<section class="tarjeta lectura"><div class="encabezado">' + esc(c.Encabezado) + '</div><h2>' + esc(c.Titulo) + '</h2><div class="datos">' +
+    dato('Fecha', fechaVer(c.Fecha) + (c.Hora ? ' · ' + c.Hora + ' h' : '')) + dato('Lugar', c.Lugar) + dato('Sector', c.Sector) + dato('Tipo de evento', c.Tipo) + '</div>' +
+    '<h3>Qué pasó</h3>' + parrafos(c.Descripcion);
+  if ((c.Imagenes || []).length) s += '<div class="fotos">' + c.Imagenes.map((i, n) => {
+    const u = urlFoto(e, n);
+    return '<figure><img data-foto="' + esc(u) + '" width="' + i.Ancho + '" height="' + i.Alto + '" alt="' + esc(i.Epigrafe || 'foto') + '"' + (urlsFotos[u] ? ' src="' + urlsFotos[u] + '"' : '') + '>' +
+      (i.Epigrafe ? '<figcaption>' + esc(i.Epigrafe) + '</figcaption>' : '') + '</figure>';
+  }).join('') + '</div>';
+  if (c.AccionesInmediatas) s += '<h3>Qué se hizo en el momento</h3>' + parrafos(c.AccionesInmediatas);
+  s += '<h3>Causas raíz</h3>' + lista(c.CausasRaiz) + '<h3>Qué se va a implementar</h3>' + lista(c.AccionesCorrectivas) +
+    '<p class="ayuda">Difundido por ' + esc(e.DifundidoPor) + ' el ' + esc(e.DifundidoEl) + '.</p></section>';
+  if (e.FirmadoEl || e.Firma) return s + '<section class="tarjeta"><div class="paso ok">✓ ' + esc(ses.nombre) + ': lo leíste y lo firmaste' + (e.FirmadoEl ? ' el ' + esc(e.FirmadoEl) : '') + '.</div>' +
+    (e.Firma ? '<p class="ayuda">La firma está guardada y sube sola cuando haya señal.</p><div class="firma"><img src="' + esc(e.Firma) + '" alt="firma"></div>' : '') + '</section>';
+  return s + '<section class="tarjeta"><h3>Tu firma</h3>' +
+    casilla(!!ui.leyo, 'data-accion="leiEvento"', 'Leí y entendí lo que pasó, sus causas y lo que se va a implementar') +
+    '<div class="firma espacio"><div class="et">Firma: <b>' + esc(ses.nombre) + '</b></div><button class="firmar" data-accion="firmarEvento"' + (ui.leyo ? '' : ' disabled') + '>✍ ' +
+    (ui.leyo ? 'Tocar para firmar' : 'Primero marcá que lo leíste') + '</button></div></section>';
+}
+
+/** Las fotos que no están en memoria se leen de la caché (también sin señal). Se llama después de pintar un evento. */
+async function ponerFotos() {
+  if (!('caches' in window)) return;
+  for (const img of document.querySelectorAll('img[data-foto]:not([src])')) {
+    const u = img.dataset.foto;
+    if (!urlsFotos[u]) { const r = await caches.match(u); if (r) urlsFotos[u] = URL.createObjectURL(await r.blob()); }
+    if (urlsFotos[u]) img.src = urlsFotos[u];
+  }
+}
 
 // ------------------------------------------------------------ sincronización
 
@@ -252,6 +403,7 @@ const buscarBk = (v, k) => v.Backup.find(x => x.k === k || (alias[k] && x.k === 
 
 /** Sube lo pendiente de cada operación. Devuelve false si no hubo conexión. */
 async function subir() {
+  if (!await subirFirmas()) return false;
   for (const id of Object.keys(ops)) {
     const o = ops[id];
     if (!pendiente(o) || o.error) continue;
@@ -333,6 +485,7 @@ async function bajar() {
   // Servidor viejo (sin programas): queda lo que había.
   if (r.programas) { programas = r.programas; almacen.escribir('programas', programas); }
   bajarProgramas();
+  await bajarEventos(r.eventos);
   // Clientes de la oficina, para sugerir al crear una operación de servicio (una vez por día).
   if (Date.now() - almacen.leer('clientesEl', 0) > 864e5) {
     try {
@@ -491,9 +644,10 @@ function pintar() {
   if (!cfg.url || ui.vista === 'config') app.innerHTML = vistaConfig();
   else if (!ses) app.innerHTML = vistaIngreso();
   else if (ui.vista === 'op' && ops[ui.id]) app.innerHTML = vistaOperacion(ops[ui.id]);
+  else if (ui.vista === 'evento' && eventos[ui.evento] && eventos[ui.evento].Contenido) { app.innerHTML = vistaEvento(eventos[ui.evento]); ponerFotos(); }
   else if (ui.vista === 'nueva') app.innerHTML = vistaNueva();
   else { ui.vista = 'lista'; app.innerHTML = vistaLista(); }
-  if (ui.vista === 'op') window.scrollTo(0, y);
+  if (ui.vista === 'op' || ui.vista === 'evento') window.scrollTo(0, y);
 }
 
 function vistaConfig() {
@@ -521,7 +675,7 @@ function vistaLista() {
   });
   const mio = v => igual(v.Preparacion.Operador, ses.nombre) || igual(v.ChecklistFinal.Operador, ses.nombre) || v.Partes.some(p => igual(p.Operador, ses.nombre)) || !!miChk(v);
   lista.sort((a, b) => (mio(b) - mio(a)) || String(b.Preparacion.Fecha || '').localeCompare(String(a.Preparacion.Fecha || '')));
-  let s = '<div class="cabecera"><h2>Operaciones en curso</h2><button class="primario" data-accion="actualizar"' + (sincronizando ? ' disabled' : '') + '>⟳ Actualizar</button></div>';
+  let s = vistaEventos() + '<div class="cabecera"><h2>Operaciones en curso</h2><button class="primario" data-accion="actualizar"' + (sincronizando ? ' disabled' : '') + '>⟳ Actualizar</button></div>';
   s += '<input class="buscar" id="filtro" placeholder="Buscar pozo, cliente, equipo…" value="' + esc(ui.filtro) + '">';
   if (!Object.keys(ops).length) s += '<p class="vacio">No hay operaciones en la tablet. Con señal, tocá <b>Actualizar</b> para bajar las que están en preparación o en operación.</p>';
   s += '<button class="grande" data-ir="nueva">＋ Nueva operación de servicio (sin programa)</button>';
@@ -1286,6 +1440,7 @@ document.addEventListener('click', e => {
 function clic(b) {
   const d = b.dataset;
   if (d.ir) { ui.vista = d.ir; pintar(); window.scrollTo(0, 0); return; }
+  if (d.evento) { ui.vista = 'evento'; ui.evento = d.evento; ui.leyo = false; pintar(); window.scrollTo(0, 0); return; }
   if (d.abrir) {
     const v = ops[d.abrir].loc;
     ui.vista = 'op'; ui.id = d.abrir; ui.hoja = null; ui.chk = ui.chkf = null;
@@ -1411,6 +1566,9 @@ const acciones = {
       const r = await llamar('ingresar', { usuario: usuario, clave: clave, equipo: 'Tablet · ' + (navigator.userAgent.match(/Android[^;)]*/) || ['navegador'])[0] });
       ses = { token: r.token, usuario: r.usuario, nombre: r.nombre, rol: r.rol };
       almacen.escribir('sesion', ses); almacen.escribir('ultimoUsuario', usuario);
+      cargarEventos();
+      // Con «Enter» el cursor queda en la clave y la pantalla no se rehacía.
+      if (document.activeElement) document.activeElement.blur();
       ui.vista = 'lista'; pintar();
       await sincronizar(true);
       avisar('Hola ' + ses.nombre + '. Operaciones bajadas a la tablet.');
@@ -1418,8 +1576,21 @@ const acciones = {
   },
   salir() {
     const n = cantPendientes();
-    if (n && !confirm('Hay ' + n + ' operación(es) con cambios sin subir. Siguen guardadas en la tablet y se suben cuando vuelvas a ingresar. ¿Cerrar sesión?')) return;
-    ses = null; almacen.borrar('sesion'); ui.vista = 'lista'; pintar();
+    if (n && !confirm('Hay ' + n + (n === 1 ? ' cambio' : ' cambios') + ' sin subir. Quedan guardados en la tablet y se suben cuando vuelvas a ingresar. ¿Cerrar sesión?')) return;
+    ses = null; almacen.borrar('sesion'); eventos = {}; ui.vista = 'lista'; pintar();
+  },
+  leiEvento() { ui.leyo = !ui.leyo; pintar(); },
+  firmarEvento() {
+    const id = ui.evento, version = eventos[id].Version;
+    abrirFirma('Firma de ' + ses.nombre, url => {
+      const e = eventos[id];
+      // Mientras firmaba se sincronizó y la oficina lo había corregido.
+      if (!e || e.Version !== version) { ui.leyo = false; pintar(); avisar('La oficina corrigió el evento: leelo de nuevo.', true); return; }
+      e.Firma = url; e.FirmaEl = Date.now(); e.Aviso = '';
+      guardarEventos(); pintar.forzar = true; pintar(); pintar.forzar = false;
+      avisar(navigator.onLine ? 'Firmado. Se está subiendo.' : 'Firmado. Queda guardado y sube cuando haya señal.');
+      if (navigator.onLine) sincronizar(false);
+    });
   },
   async actualizar() {
     if (!navigator.onLine) { avisar('Sin señal: se actualiza cuando vuelva. Podés seguir cargando.', true); return; }
@@ -1580,8 +1751,11 @@ const acciones = {
   const m = /[#&]s=([^&]+)/.exec(location.hash);
   if (m) {
     try { const url = decodeURIComponent(m[1]); if (/^https:\/\/script\.google\.com\//.test(url)) { cfg.url = url; almacen.escribir('cfg', cfg); } } catch (x) { /* link roto */ }
-    history.replaceState(null, '', location.pathname + location.search);
   }
+  // …&e=<evento>: el aviso de un evento para leer y firmar lo abre directo (después de ingresar, si hace falta).
+  const ev = /[#&]e=([\w-]+)/.exec(location.hash);
+  if (ev) almacen.escribir('abrirEvento', ev[1]);
+  if (m || ev) history.replaceState(null, '', location.pathname + location.search);
   if (navigator.storage && navigator.storage.persist) navigator.storage.persist();
   if ('serviceWorker' in navigator) {
     navigator.serviceWorker.register('sw.js').then(reg => {
@@ -1601,5 +1775,8 @@ const acciones = {
     navigator.serviceWorker.addEventListener('controllerchange', () => { if (!recargando) { recargando = true; location.reload(); } });
   }
   pintar();
+  abrirEventoDelLink();
   if (navigator.onLine && ses) sincronizar(true);
 })();
+// Con la página ya abierta, el link del aviso sólo cambia lo que va después del #.
+window.addEventListener('hashchange', () => { if (/[#&]e=/.test(location.hash)) location.reload(); });
