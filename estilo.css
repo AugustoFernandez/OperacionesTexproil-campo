@@ -132,7 +132,10 @@ fieldset.solo-lectura { opacity: .8; }
 .tabla-diseno .tipo { font-size: 12px; color: var(--gris); }
 /* Eventos para leer y firmar */
 .op.evento.falta { border-left: 6px solid var(--ambar); background: #fffbf3; }
-.firmados { margin: 8px 4px 18px; } .firmados summary { color: var(--gris); cursor: pointer; padding: 8px 0; }
+.secciones { display: flex; gap: 8px; margin: 4px 0 14px; }
+.secciones button { flex: 1; min-height: 54px; font-size: 18px; font-weight: 600; }
+.secciones button.activa { background: var(--salmon); border-color: #e3a28c; }
+.secciones .cuenta { display: inline-block; min-width: 26px; padding: 2px 7px; border-radius: 99px; background: var(--rojo); color: #fff; font-size: 15px; }
 .lectura h2 { font-size: 24px; } .lectura h3 { margin: 20px 0 6px; }
 .lectura .encabezado { font-size: 13px; font-weight: 700; letter-spacing: .5px; color: #8a3b12; }
 .lectura .texto { white-space: pre-line; line-height: 1.5; margin: 0; }

@@ -6,7 +6,7 @@
  * Cuando hay señal: sube sólo lo que cambió y el servidor arma los PDF en Drive.
  * La dirección del servidor no está en este código: se carga una vez por tablet (link con #s=… o a mano).
  */
-const VERSION_APP = '1.6';
+const VERSION_APP = '1.7';
 const CAMPOS_ITEM = ['NumeroSerie', 'NotaSerie', 'Pinado', 'Carga', 'Utiliza', 'Regresa'];
 const CAMPOS_BACKUP = ['Descripcion', 'NumeroProducto', 'NumeroSerie', 'Nota', 'Carga', 'Utiliza', 'Regresa'];
 const CAMPOS_FINAL = ['Utiliza', 'Regresa'];
@@ -328,7 +328,7 @@ async function bajarEventos(lista) {
   for (const id of Object.keys(eventos)) if (!vigentes.has(id) && !(eventos[id].Firma && !eventos[id].FirmadoEl)) {
     delete eventos[id];
     await borrarFotos(id);
-    if (ui.vista === 'evento' && ui.evento === id) ui.vista = 'lista';
+    if (ui.vista === 'evento' && ui.evento === id) ui.vista = 'eventos';
   }
   guardarEventos();
   if (nuevos.length) avisar(nuevos.length === 1 ? 'Evento nuevo para leer y firmar: ' + nuevos[0] : nuevos.length + ' eventos nuevos para leer y firmar.');
@@ -344,24 +344,41 @@ function abrirEventoDelLink() {
   pintar(); window.scrollTo(0, 0);
 }
 
-/** Arriba de las operaciones: los que faltan firmar, bien visibles, y los ya firmados. */
+/** Arriba de todo, para pasar de las operaciones a los eventos. */
+function secciones() {
+  const n = Object.values(eventos).filter(e => e.Contenido && faltaFirmar(e)).length;
+  return '<div class="secciones"><button data-ir="lista" class="' + (ui.vista === 'eventos' ? '' : 'activa') + '">🛠 Operaciones</button>' +
+    '<button data-ir="eventos" class="' + (ui.vista === 'eventos' ? 'activa' : '') + '">📢 Eventos' + (n ? ' <span class="cuenta">' + n + '</span>' : '') + '</button></div>';
+}
+
+/** En las operaciones, el aviso de que hay algo para firmar. */
+function avisoEventos() {
+  const n = Object.values(eventos).filter(e => e.Contenido && faltaFirmar(e)).length;
+  return n ? '<button class="op evento falta" data-ir="eventos"><b>📢 Tenés ' + (n === 1 ? 'un evento' : n + ' eventos') + ' para leer y firmar.</b> Tocá acá para ' + (n === 1 ? 'verlo' : 'verlos') + '.</button>' : '';
+}
+
+const botonActualizar = () => '<button class="primario" data-accion="actualizar"' + (sincronizando ? ' disabled' : '') + '>⟳ Actualizar</button>';
+
+/** La pestaña Eventos: los que faltan firmar primero y abajo los ya firmados, para volver a leerlos. */
 function vistaEventos() {
-  const l = Object.values(eventos).filter(e => e.Contenido);
-  if (!l.length) return '';
+  const l = Object.values(eventos).filter(e => e.Contenido).sort((a, b) => b.Numero - a.Numero);
   const faltan = l.filter(faltaFirmar), firmados = l.filter(e => !faltaFirmar(e));
   const boton = e => '<button class="op evento' + (faltaFirmar(e) ? ' falta' : '') + '" data-evento="' + esc(e.Id) + '"><div class="op-pozo">' + esc(e.Titulo) + '</div>' +
     '<div class="op-datos">' + esc([e.Contenido.Tipo, e.Contenido.Lugar].filter(Boolean).join(' · ')) + '</div><div class="op-pie">' +
     (e.FirmadoEl ? '<span class="chip ok">✓ Firmado el ' + esc(e.FirmadoEl) + '</span>' : e.Firma ? '<span class="chip pend">Firmado · sin subir</span>' : '<span class="chip pend">Falta leer y firmar</span>') +
     (e.Aviso ? '<span class="chip error">' + esc(e.Aviso) + '</span>' : '') + '</div></button>';
-  return (faltan.length ? '<h3>📢 Eventos para leer y firmar (' + faltan.length + ')</h3>' + faltan.map(boton).join('') : '') +
-    (firmados.length ? '<details class="firmados"><summary>Eventos que ya firmaste (' + firmados.length + ')</summary>' + firmados.map(boton).join('') + '</details>' : '');
+  return secciones() + '<div class="cabecera"><h2>Eventos</h2>' + botonActualizar() + '</div>' +
+    '<p class="ayuda">Lo que pasó en otras operaciones y lo que se va a implementar, para que lo sepamos todos. Leé cada evento y firmalo al final.</p>' +
+    (l.length ? '' : '<p class="vacio">No tenés eventos para leer. Cuando la oficina difunda uno, aparece acá.</p>') +
+    (faltan.length ? '<h3>Para leer y firmar (' + faltan.length + ')</h3>' + faltan.map(boton).join('') : '') +
+    (firmados.length ? '<h3>Ya los firmaste (' + firmados.length + ')</h3>' + firmados.map(boton).join('') : '');
 }
 
 function vistaEvento(e) {
   const c = e.Contenido;
   const parrafos = t => '<p class="texto">' + esc(t) + '</p>';
   const lista = t => '<ul class="lista">' + String(t || '').split(/\r?\n/).map(x => x.replace(/^\s*[-•*·]\s*/, '').trim()).filter(Boolean).map(x => '<li>' + esc(x) + '</li>').join('') + '</ul>';
-  let s = '<div class="cabecera"><button data-ir="lista">‹ Volver</button><span class="chip etapa">Evento N° ' + esc(e.Numero) + ' · rev. ' + String(e.Revision).padStart(2, '0') + '</span></div>';
+  let s = '<div class="cabecera"><button data-ir="eventos">‹ Eventos</button><span class="chip etapa">Evento N° ' + esc(e.Numero) + ' · rev. ' + String(e.Revision).padStart(2, '0') + '</span></div>';
   if (e.Aviso) s += '<div class="alerta suave">' + esc(e.Aviso) + '</div>';
   s += '<section class="tarjeta lectura"><div class="encabezado">' + esc(c.Encabezado) + '</div><h2>' + esc(c.Titulo) + '</h2><div class="datos">' +
     dato('Fecha', fechaVer(c.Fecha) + (c.Hora ? ' · ' + c.Hora + ' h' : '')) + dato('Lugar', c.Lugar) + dato('Sector', c.Sector) + dato('Tipo de evento', c.Tipo) + '</div>' +
@@ -645,6 +662,7 @@ function pintar() {
   else if (!ses) app.innerHTML = vistaIngreso();
   else if (ui.vista === 'op' && ops[ui.id]) app.innerHTML = vistaOperacion(ops[ui.id]);
   else if (ui.vista === 'evento' && eventos[ui.evento] && eventos[ui.evento].Contenido) { app.innerHTML = vistaEvento(eventos[ui.evento]); ponerFotos(); }
+  else if (ui.vista === 'eventos' || ui.vista === 'evento') { ui.vista = 'eventos'; app.innerHTML = vistaEventos(); }
   else if (ui.vista === 'nueva') app.innerHTML = vistaNueva();
   else { ui.vista = 'lista'; app.innerHTML = vistaLista(); }
   if (ui.vista === 'op' || ui.vista === 'evento') window.scrollTo(0, y);
@@ -675,7 +693,7 @@ function vistaLista() {
   });
   const mio = v => igual(v.Preparacion.Operador, ses.nombre) || igual(v.ChecklistFinal.Operador, ses.nombre) || v.Partes.some(p => igual(p.Operador, ses.nombre)) || !!miChk(v);
   lista.sort((a, b) => (mio(b) - mio(a)) || String(b.Preparacion.Fecha || '').localeCompare(String(a.Preparacion.Fecha || '')));
-  let s = vistaEventos() + '<div class="cabecera"><h2>Operaciones en curso</h2><button class="primario" data-accion="actualizar"' + (sincronizando ? ' disabled' : '') + '>⟳ Actualizar</button></div>';
+  let s = secciones() + avisoEventos() + '<div class="cabecera"><h2>Operaciones en curso</h2>' + botonActualizar() + '</div>';
   s += '<input class="buscar" id="filtro" placeholder="Buscar pozo, cliente, equipo…" value="' + esc(ui.filtro) + '">';
   if (!Object.keys(ops).length) s += '<p class="vacio">No hay operaciones en la tablet. Con señal, tocá <b>Actualizar</b> para bajar las que están en preparación o en operación.</p>';
   s += '<button class="grande" data-ir="nueva">＋ Nueva operación de servicio (sin programa)</button>';
