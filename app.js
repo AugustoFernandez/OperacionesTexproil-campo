@@ -6,7 +6,7 @@
  * Cuando hay señal: sube sólo lo que cambió y el servidor arma los PDF en Drive.
  * La dirección del servidor no está en este código: se carga una vez por tablet (link con #s=… o a mano).
  */
-const VERSION_APP = '1.7';
+const VERSION_APP = '1.8';
 const CAMPOS_ITEM = ['NumeroSerie', 'NotaSerie', 'Pinado', 'Carga', 'Utiliza', 'Regresa'];
 const CAMPOS_BACKUP = ['Descripcion', 'NumeroProducto', 'NumeroSerie', 'Nota', 'Carga', 'Utiliza', 'Regresa'];
 const CAMPOS_FINAL = ['Utiliza', 'Regresa'];
@@ -239,7 +239,7 @@ function aplicar(vista, c) {
 }
 
 const pendiente = o => !!o && (!!o.nueva || diferencias(o.base, o.loc).hay || !!(o.pdfFallidos && o.pdfFallidos.length));
-const cantPendientes = () => Object.values(ops).filter(pendiente).length + firmasSinSubir();
+const cantPendientes = () => Object.values(ops).filter(pendiente).length + firmasSinSubir() + examenesSinSubir();
 
 // ------------------------------------------------------------ eventos para leer y firmar
 
@@ -344,11 +344,13 @@ function abrirEventoDelLink() {
   pintar(); window.scrollTo(0, 0);
 }
 
-/** Arriba de todo, para pasar de las operaciones a los eventos. */
+/** Arriba de todo, para pasar de las operaciones a los eventos y las capacitaciones. */
 function secciones() {
-  const n = Object.values(eventos).filter(e => e.Contenido && faltaFirmar(e)).length;
-  return '<div class="secciones"><button data-ir="lista" class="' + (ui.vista === 'eventos' ? '' : 'activa') + '">🛠 Operaciones</button>' +
-    '<button data-ir="eventos" class="' + (ui.vista === 'eventos' ? 'activa' : '') + '">📢 Eventos' + (n ? ' <span class="cuenta">' + n + '</span>' : '') + '</button></div>';
+  const cual = ui.vista === 'eventos' || ui.vista === 'caps' ? ui.vista : 'lista';
+  const boton = (vista, dibujo, texto, n) => '<button data-ir="' + vista + '" class="' + (cual === vista ? 'activa' : '') + '"><span>' + dibujo + '</span> ' + texto + (n ? ' <span class="cuenta">' + n + '</span>' : '') + '</button>';
+  return '<div class="secciones">' + boton('lista', '🛠', 'Operaciones', 0) +
+    boton('eventos', '📢', 'Eventos', Object.values(eventos).filter(e => e.Contenido && faltaFirmar(e)).length) +
+    boton('caps', '🎓', 'Capacitaciones', capsParaRendir().length) + '</div>';
 }
 
 /** En las operaciones, el aviso de que hay algo para firmar. */
@@ -409,6 +411,177 @@ async function ponerFotos() {
   }
 }
 
+// ------------------------------------------------------------ capacitaciones y exámenes
+
+/*
+ * Cuando la oficina da una capacitación, a cada participante le aparece acá: mira la presentación, contesta y firma. Las respuestas
+ * correctas no llegan a la tablet: el examen lo corrige el servidor, y se aprueba con todas bien; si no, puede rendir de nuevo enseguida.
+ * Sin señal queda entregado y se corrige cuando vuelve. La presentación (PDF) va en la caché del navegador, como el programa.
+ */
+const CACHE_CAPS = 'otc-capacitaciones';
+let caps = {};   // id → { Id, Version, Tema, Fecha, Instructor, …, Intentos, AprobadoEl, Papel, Contenido, Resp, Envio, Mal, Bien, Aviso }
+const claveCaps = () => 'capacitaciones.' + String(ses.usuario).toLowerCase();
+const cargarCaps = () => { caps = ses ? almacen.leer(claveCaps(), {}) : {}; };
+const guardarCaps = () => { if (ses) almacen.escribir(claveCaps(), caps); };
+cargarCaps();
+const paraRendir = c => !c.AprobadoEl && !c.Envio;
+const capsParaRendir = () => Object.values(caps).filter(c => c.Contenido && paraRendir(c));
+const examenesSinSubir = () => Object.values(caps).filter(c => c.Envio).length;
+const contestadas = c => c.Contenido.Preguntas.filter((p, i) => Number.isInteger((c.Resp || [])[i])).length;
+const examenCompleto = c => c.Contenido.Preguntas.length > 0 && contestadas(c) === c.Contenido.Preguntas.length;
+const urlMaterial = m => new URL('capacitacion/' + encodeURIComponent(m.Id) + '/' + encodeURIComponent(String(m.Nombre || 'Presentación.pdf').replace(/[\\/]/g, '-')), location.href).href;
+let materiales = new Set();   // Ids de las presentaciones que ya están en la tablet
+let bajandoMaterial = '', errorMaterial = '';
+
+/** Manda los exámenes entregados y muestra cómo le fue. Devuelve false si no hubo conexión. */
+async function subirExamenes() {
+  for (const id of Object.keys(caps)) {
+    const c = caps[id], x = c.Envio;
+    if (!x) continue;
+    try {
+      const r = await llamar('rendirExamen', { id: id, version: x.version, intento: x.intento, respuestas: x.respuestas, firma: x.firma, el: x.el });
+      c.Envio = null; c.Aviso = ''; c.Intentos = r.intentos;
+      if (r.aprobado) { c.AprobadoEl = r.aprobadoEl; c.Resp = []; c.Mal = null; avisar('¡Aprobaste «' + c.Tema + '»! ✓'); }
+      else {
+        // Quedan marcadas las que hay que revisar, para contestarlas de nuevo.
+        c.Mal = r.mal; c.Bien = r.correctas;
+        c.Resp = x.respuestas.map((n, i) => (r.mal.indexOf(i) >= 0 ? null : n));
+        avisar('Tuviste ' + r.correctas + ' de ' + r.total + ' bien. Revisá las marcadas y rendí de nuevo.', true);
+      }
+    } catch (e) {
+      if (e.codigo === 'RED') return false;
+      if (e.codigo === 'SESION') throw e;
+      if (e.codigo === 'NO_EXISTE') { delete caps[id]; avisar('«' + c.Tema + '»: ' + e.message, true); }
+      else if (e.codigo === 'CAMBIO') { c.Envio = null; c.Resp = []; c.Mal = null; c.Version = 0; c.Aviso = e.message; ultimaBajada = 0; avisar(e.message, true); }   // se baja el nuevo enseguida
+      else { c.Aviso = 'No se pudo entregar: ' + e.message; }
+    }
+    guardarCaps();
+  }
+  return true;
+}
+
+/** `lista`: las capacitaciones de este usuario (viene con las operaciones). Sólo se pide el examen de las nuevas o corregidas. */
+async function bajarCapacitaciones(lista) {
+  if (!lista) return;   // servidor anterior a las capacitaciones
+  let datos = lista;
+  const falta = c => { const t = caps[c.Id]; return !t || !t.Contenido || t.Version !== c.Version; };
+  if (lista.some(falta)) {
+    const tengo = {};
+    lista.forEach(c => { if (!falta(c)) tengo[c.Id] = c.Version; });
+    datos = (await llamar('capacitacionesCampo', { tengo: tengo })).capacitaciones;
+  }
+  const vigentes = new Set(), nuevas = [];
+  datos.forEach(c => {
+    vigentes.add(c.Id);
+    const t = caps[c.Id], otra = !t || t.Version !== c.Version;
+    if (!t && !c.AprobadoEl) nuevas.push(c.Tema);
+    // Lo contestado y lo entregado se mantiene, salvo que la oficina haya cambiado el examen.
+    const mio = t && !c.AprobadoEl && (!otra || t.Envio) ? { Resp: t.Resp, Envio: t.Envio, Mal: t.Mal, Bien: t.Bien, Aviso: t.Aviso } : {};
+    if (t && otra && !c.AprobadoEl && !t.Envio) mio.Aviso = t.Aviso || ((t.Resp || []).length ? 'La oficina corrigió el examen: contestalo de nuevo.' : '');
+    caps[c.Id] = Object.assign({}, c, { Contenido: c.Contenido || (t && t.Contenido) }, mio);
+  });
+  Object.keys(caps).forEach(id => {
+    if (vigentes.has(id) || caps[id].Envio) return;
+    delete caps[id];
+    if (ui.vista === 'cap' && ui.cap === id) ui.vista = 'caps';
+  });
+  guardarCaps();
+  if (nuevas.length) avisar(nuevas.length === 1 ? 'Tenés un examen para rendir: ' + nuevas[0] : 'Tenés ' + nuevas.length + ' exámenes nuevos para rendir.');
+  abrirCapDelLink();
+  bajarMaterial();
+}
+
+const mirarMateriales = async () => {
+  if (!('caches' in window)) return;
+  materiales = new Set((await (await caches.open(CACHE_CAPS)).keys()).map(r => decodeURIComponent((/capacitacion\/([^/]+)\//.exec(r.url) || [])[1] || '')));
+};
+
+/** Baja las presentaciones que faltan (aparte, sin frenar nada) y borra las que ya no se usan. */
+async function bajarMaterial(soloId) {
+  if (bajandoMaterial || !('caches' in window)) return;
+  const repintar = () => { if (ui.vista === 'cap') pintar(); };
+  try {
+    await mirarMateriales();
+    const cache = await caches.open(CACHE_CAPS), usan = new Set();
+    for (const c of Object.values(caps)) {
+      const m = c.Contenido && c.Contenido.Material;
+      if (!m) continue;
+      usan.add(m.Id);
+      if (materiales.has(m.Id) || (soloId ? c.Id !== soloId : c.AprobadoEl)) continue;
+      bajandoMaterial = m.Id; errorMaterial = ''; repintar();
+      const r = await llamar('materialCapacitacion', { id: m.Id });
+      const blob = await (await fetch('data:application/pdf;base64,' + r.base64)).blob();
+      await cache.put(urlMaterial(m), new Response(blob, { headers: { 'Content-Type': 'application/pdf' } }));
+      materiales.add(m.Id);
+    }
+    if (!soloId) for (const r of await cache.keys()) if (!Array.from(usan).some(id => r.url.indexOf('/capacitacion/' + encodeURIComponent(id) + '/') >= 0)) await cache.delete(r);
+  } catch (x) {
+    errorMaterial = x.codigo === 'RED' ? 'Sin señal: se baja cuando haya.' : x.message;
+  } finally { bajandoMaterial = ''; repintar(); }
+}
+
+function abrirCapDelLink() {
+  const id = almacen.leer('abrirCap', '');
+  if (!id || !ses || !caps[id]) return;
+  almacen.borrar('abrirCap');
+  ui.vista = 'cap'; ui.cap = id;
+  pintar(); window.scrollTo(0, 0);
+}
+
+function avisoCapacitaciones() {
+  const n = capsParaRendir().length;
+  return n ? '<button class="op evento falta" data-ir="caps"><b>🎓 Tenés ' + (n === 1 ? 'un examen' : n + ' exámenes') + ' para rendir.</b> Tocá acá para ' + (n === 1 ? 'verlo' : 'verlos') + '.</button>' : '';
+}
+
+function vistaCapacitaciones() {
+  const l = Object.values(caps).filter(c => c.Contenido).sort((a, b) => String(b.Fecha).localeCompare(String(a.Fecha)));
+  const faltan = l.filter(c => !c.AprobadoEl), hechas = l.filter(c => c.AprobadoEl);
+  const boton = c => '<button class="op evento' + (c.AprobadoEl ? '' : ' falta') + '" data-cap="' + esc(c.Id) + '"><div class="op-pozo">' + esc(c.Tema) + '</div>' +
+    '<div class="op-datos">Dada el ' + fechaVer(c.Fecha) + ' por ' + esc(c.Instructor) + '</div><div class="op-pie">' +
+    (c.AprobadoEl ? '<span class="chip ok">✓ Aprobada el ' + esc(String(c.AprobadoEl).split(' ')[0]) + '</span>' : c.Envio ? '<span class="chip pend">Entregado, falta corregir (sin señal)</span>' :
+      c.Mal ? '<span class="chip error">Rendir de nuevo</span>' : '<span class="chip pend">Para rendir</span>') +
+    '<span class="chip">' + c.Contenido.Preguntas.length + ' preguntas</span></div></button>';
+  return secciones() + '<div class="cabecera"><h2>Capacitaciones</h2>' + botonActualizar() + '</div>' +
+    '<p class="ayuda">Después de cada capacitación se rinde el examen acá. Se aprueba con todas las respuestas bien.</p>' +
+    (l.length ? '' : '<p class="vacio">No tenés exámenes para rendir. Cuando la oficina dé una capacitación, aparece acá.</p>') +
+    faltan.map(boton).join('') + (hechas.length ? '<h3>Aprobadas</h3>' + hechas.map(boton).join('') : '');
+}
+
+function vistaCapacitacion(c) {
+  const x = c.Contenido, m = x.Material;
+  let s = '<div class="cabecera"><button data-ir="caps">‹ Capacitaciones</button></div>';
+  s += '<section class="tarjeta"><h2>' + esc(c.Tema) + '</h2><div class="datos">' + dato('Fecha', fechaVer(c.Fecha)) + dato('Instructor', c.Instructor) + dato('Lugar', c.Lugar) +
+    dato('Duración', String(c.DuracionHoras).replace('.', ',') + ' horas') + dato('Temas tratados', x.TemasTratados) + '</div>';
+  if (m) {
+    if (materiales.has(m.Id)) s += '<div class="botones"><button class="grande" data-accion="verPresentacion">📊 Ver la presentación</button></div><p class="ayuda">Está guardada en la tablet: se ve aunque no haya señal.</p>';
+    else if (bajandoMaterial === m.Id) s += '<p><b>Bajando la presentación…</b></p>';
+    else s += '<div class="botones"><button data-accion="bajarPresentacion">⬇ Bajar la presentación</button></div>' + (errorMaterial ? '<p class="ayuda">No se pudo bajar: ' + esc(errorMaterial) + '</p>' : '');
+  }
+  s += '</section>';
+  if (c.AprobadoEl) return s + '<section class="tarjeta"><h3 class="bien">✓ Aprobaste el examen</h3><p>El ' + esc(c.AprobadoEl) + (c.Papel ? ', en papel' : '') + '.</p></section>';
+  if (c.Envio) return s + '<section class="tarjeta"><h3>Examen entregado</h3><p class="ayuda">' + (c.Aviso ? esc(c.Aviso) : 'Queda guardado en la tablet y se corrige solo cuando haya señal. El resultado aparece acá.') +
+    '</p><div class="firma"><img src="' + esc(c.Envio.firma) + '" alt="firma"></div></section>';
+  if (c.Aviso) s += '<div class="alerta suave">' + esc(c.Aviso) + '</div>';
+  const mal = c.Mal || [], n = x.Preguntas.length, van = contestadas(c), quedan = n - van;
+  if (mal.length) s += '<div class="alerta"><b>Tuviste ' + c.Bien + ' de ' + n + ' bien.</b> Para aprobar tienen que estar todas: volvé a contestar ' + (mal.length === 1 ? 'la N° ' + (mal[0] + 1) : 'las N° ' + mal.map(i => i + 1).join(', ')) + ' y entregalo de nuevo.</div>';
+  x.Preguntas.forEach((p, i) => {
+    const rever = mal.indexOf(i) >= 0;
+    s += '<section class="tarjeta pregunta' + (rever ? ' rever' : '') + '"><h3>' + (i + 1) + '. ' + esc(p.Texto) + '</h3>' + (rever ? '<span class="chip error">Revisar</span>' : '') +
+      p.Opciones.map((o, k) => (String(o).trim() ? '<button class="casilla' + ((c.Resp || [])[i] === k ? ' si' : '') + '" data-resp="' + i + ':' + k + '"><span class="cuadro redondo">' + ((c.Resp || [])[i] === k ? '●' : '') + '</span><span>' + esc(o) + '</span></button>' : '')).join('') + '</section>';
+  });
+  return s + '<section class="tarjeta"><h3>Entregar</h3><p class="ayuda">' + (quedan ? 'Contestaste ' + van + ' de ' + n + '.' : 'Contestaste todas. Al firmar se entrega.') + '</p>' +
+    '<div class="firma"><div class="et">Firma: <b>' + esc(ses.nombre) + '</b></div><button class="firmar" data-accion="entregarExamen"' + (quedan ? ' disabled' : '') + '>✍ ' +
+    (quedan ? 'Faltan ' + quedan + (quedan === 1 ? ' pregunta' : ' preguntas') : 'Firmar y entregar el examen') + '</button></div></section>';
+}
+
+function responder(i, n) {
+  const c = caps[ui.cap];
+  if (!c || c.Envio || c.AprobadoEl) return;
+  // Lista completa (sin huecos): JSON guarda los huecos como null.
+  c.Resp = c.Contenido.Preguntas.map((p, k) => (k === i ? n : Number.isInteger((c.Resp || [])[k]) ? c.Resp[k] : null));
+  guardarCaps(); pintar();
+}
+
 // ------------------------------------------------------------ sincronización
 
 let sincronizando = false;
@@ -421,6 +594,7 @@ const buscarBk = (v, k) => v.Backup.find(x => x.k === k || (alias[k] && x.k === 
 /** Sube lo pendiente de cada operación. Devuelve false si no hubo conexión. */
 async function subir() {
   if (!await subirFirmas()) return false;
+  if (!await subirExamenes()) return false;
   for (const id of Object.keys(ops)) {
     const o = ops[id];
     if (!pendiente(o) || o.error) continue;
@@ -503,6 +677,7 @@ async function bajar() {
   if (r.programas) { programas = r.programas; almacen.escribir('programas', programas); }
   bajarProgramas();
   await bajarEventos(r.eventos);
+  await bajarCapacitaciones(r.capacitaciones);
   // Clientes de la oficina, para sugerir al crear una operación de servicio (una vez por día).
   if (Date.now() - almacen.leer('clientesEl', 0) > 864e5) {
     try {
@@ -601,7 +776,7 @@ async function sincronizar(conBajar) {
   sincronizando = true; pintarEstado();
   try {
     const conecto = await subir();
-    if (conecto && conBajar) await bajar();
+    if (conecto && (conBajar || !ultimaBajada)) await bajar();
   } catch (x) {
     if (x.codigo === 'SESION') { avisar('Tu sesión se cerró: volvé a ingresar (lo cargado sigue guardado en la tablet).', true); }
     else if (x.codigo !== 'RED') avisar(x.message, true);
@@ -663,9 +838,11 @@ function pintar() {
   else if (ui.vista === 'op' && ops[ui.id]) app.innerHTML = vistaOperacion(ops[ui.id]);
   else if (ui.vista === 'evento' && eventos[ui.evento] && eventos[ui.evento].Contenido) { app.innerHTML = vistaEvento(eventos[ui.evento]); ponerFotos(); }
   else if (ui.vista === 'eventos' || ui.vista === 'evento') { ui.vista = 'eventos'; app.innerHTML = vistaEventos(); }
+  else if (ui.vista === 'cap' && caps[ui.cap] && caps[ui.cap].Contenido) app.innerHTML = vistaCapacitacion(caps[ui.cap]);
+  else if (ui.vista === 'caps' || ui.vista === 'cap') { ui.vista = 'caps'; app.innerHTML = vistaCapacitaciones(); }
   else if (ui.vista === 'nueva') app.innerHTML = vistaNueva();
   else { ui.vista = 'lista'; app.innerHTML = vistaLista(); }
-  if (ui.vista === 'op' || ui.vista === 'evento') window.scrollTo(0, y);
+  if (ui.vista === 'op' || ui.vista === 'evento' || ui.vista === 'cap') window.scrollTo(0, y);
 }
 
 function vistaConfig() {
@@ -693,7 +870,7 @@ function vistaLista() {
   });
   const mio = v => igual(v.Preparacion.Operador, ses.nombre) || igual(v.ChecklistFinal.Operador, ses.nombre) || v.Partes.some(p => igual(p.Operador, ses.nombre)) || !!miChk(v);
   lista.sort((a, b) => (mio(b) - mio(a)) || String(b.Preparacion.Fecha || '').localeCompare(String(a.Preparacion.Fecha || '')));
-  let s = secciones() + avisoEventos() + '<div class="cabecera"><h2>Operaciones en curso</h2>' + botonActualizar() + '</div>';
+  let s = secciones() + avisoEventos() + avisoCapacitaciones() + '<div class="cabecera"><h2>Operaciones en curso</h2>' + botonActualizar() + '</div>';
   s += '<input class="buscar" id="filtro" placeholder="Buscar pozo, cliente, equipo…" value="' + esc(ui.filtro) + '">';
   if (!Object.keys(ops).length) s += '<p class="vacio">No hay operaciones en la tablet. Con señal, tocá <b>Actualizar</b> para bajar las que están en preparación o en operación.</p>';
   s += '<button class="grande" data-ir="nueva">＋ Nueva operación de servicio (sin programa)</button>';
@@ -1459,6 +1636,8 @@ function clic(b) {
   const d = b.dataset;
   if (d.ir) { ui.vista = d.ir; pintar(); window.scrollTo(0, 0); return; }
   if (d.evento) { ui.vista = 'evento'; ui.evento = d.evento; ui.leyo = false; pintar(); window.scrollTo(0, 0); return; }
+  if (d.cap) { ui.vista = 'cap'; ui.cap = d.cap; pintar(); window.scrollTo(0, 0); return; }
+  if (d.resp) { const [i, n] = d.resp.split(':').map(Number); responder(i, n); return; }
   if (d.abrir) {
     const v = ops[d.abrir].loc;
     ui.vista = 'op'; ui.id = d.abrir; ui.hoja = null; ui.chk = ui.chkf = null;
@@ -1584,7 +1763,7 @@ const acciones = {
       const r = await llamar('ingresar', { usuario: usuario, clave: clave, equipo: 'Tablet · ' + (navigator.userAgent.match(/Android[^;)]*/) || ['navegador'])[0] });
       ses = { token: r.token, usuario: r.usuario, nombre: r.nombre, rol: r.rol };
       almacen.escribir('sesion', ses); almacen.escribir('ultimoUsuario', usuario);
-      cargarEventos();
+      cargarEventos(); cargarCaps();
       // Con «Enter» el cursor queda en la clave y la pantalla no se rehacía.
       if (document.activeElement) document.activeElement.blur();
       ui.vista = 'lista'; pintar();
@@ -1595,7 +1774,29 @@ const acciones = {
   salir() {
     const n = cantPendientes();
     if (n && !confirm('Hay ' + n + (n === 1 ? ' cambio' : ' cambios') + ' sin subir. Quedan guardados en la tablet y se suben cuando vuelvas a ingresar. ¿Cerrar sesión?')) return;
-    ses = null; almacen.borrar('sesion'); eventos = {}; ui.vista = 'lista'; pintar();
+    ses = null; almacen.borrar('sesion'); eventos = {}; caps = {}; ui.vista = 'lista'; pintar();
+  },
+  verPresentacion() {
+    const m = caps[ui.cap].Contenido.Material;
+    if (navigator.serviceWorker && navigator.serviceWorker.controller) { window.open(urlMaterial(m), '_blank'); return; }
+    caches.match(urlMaterial(m)).then(async x => { if (x) window.open(URL.createObjectURL(await x.blob()), '_blank'); });
+  },
+  async bajarPresentacion() {
+    if (!navigator.onLine) { avisar('Sin señal: la presentación se baja cuando haya.', true); return; }
+    await bajarMaterial(ui.cap);
+  },
+  entregarExamen() {
+    const id = ui.cap, version = caps[id].Version;
+    abrirFirma('Firma de ' + ses.nombre, url => {
+      const c = caps[id];
+      // Mientras firmaba se sincronizó y la oficina había corregido el examen (o lo sacó).
+      if (!c || c.Version !== version || !examenCompleto(c)) { pintar(); avisar('La oficina cambió el examen: contestalo de nuevo.', true); return; }
+      c.Envio = { intento: nuevaClave(), respuestas: c.Resp.slice(), firma: url, el: Date.now(), version: version };
+      c.Mal = null; c.Aviso = '';
+      guardarCaps(); pintar.forzar = true; pintar(); pintar.forzar = false; window.scrollTo(0, 0);
+      avisar(navigator.onLine ? 'Entregado. Se está corrigiendo…' : 'Entregado. Queda guardado y se corrige cuando haya señal.');
+      if (navigator.onLine) sincronizar(false);
+    });
   },
   leiEvento() { ui.leyo = !ui.leyo; pintar(); },
   firmarEvento() {
@@ -1764,6 +1965,8 @@ const acciones = {
 
 // ------------------------------------------------------------ inicio
 
+mirarMateriales().then(() => { if (ui.vista === 'cap') pintar(); }).catch(() => { /* sin caché: se baja */ });
+
 (function iniciar() {
   // Link de la oficina: …/#s=<dirección del servidor>. El # no viaja a GitHub; se guarda y se borra de la barra.
   const m = /[#&]s=([^&]+)/.exec(location.hash);
@@ -1773,7 +1976,10 @@ const acciones = {
   // …&e=<evento>: el aviso de un evento para leer y firmar lo abre directo (después de ingresar, si hace falta).
   const ev = /[#&]e=([\w-]+)/.exec(location.hash);
   if (ev) almacen.escribir('abrirEvento', ev[1]);
-  if (m || ev) history.replaceState(null, '', location.pathname + location.search);
+  // …&c=<capacitación dada>: el aviso de un examen para rendir.
+  const ca = /[#&]c=([\w-]+)/.exec(location.hash);
+  if (ca) almacen.escribir('abrirCap', ca[1]);
+  if (m || ev || ca) history.replaceState(null, '', location.pathname + location.search);
   if (navigator.storage && navigator.storage.persist) navigator.storage.persist();
   if ('serviceWorker' in navigator) {
     navigator.serviceWorker.register('sw.js').then(reg => {
@@ -1794,7 +2000,8 @@ const acciones = {
   }
   pintar();
   abrirEventoDelLink();
+  abrirCapDelLink();
   if (navigator.onLine && ses) sincronizar(true);
 })();
 // Con la página ya abierta, el link del aviso sólo cambia lo que va después del #.
-window.addEventListener('hashchange', () => { if (/[#&]e=/.test(location.hash)) location.reload(); });
+window.addEventListener('hashchange', () => { if (/[#&][ec]=/.test(location.hash)) location.reload(); });

@@ -147,3 +147,9 @@ fieldset.solo-lectura { opacity: .8; }
 section > .casilla { width: 100%; text-align: left; }
 .casilla .cuadro { flex: none; }
 .esquema-vista svg { width: 100%; height: auto; display: block; background: #fff; }
+/* Capacitaciones y exámenes */
+@media (max-width: 640px) { .secciones { gap: 5px; } .secciones button { font-size: 13px; padding: 6px 2px; line-height: 1.25; } .secciones button > span:first-child { display: block; font-size: 19px; } }
+.pregunta h3 { font-size: 18px; margin: 0 0 8px; line-height: 1.4; } .pregunta .casilla { margin-top: 8px; font-weight: 500; } .pregunta .chip { margin-bottom: 4px; }
+.pregunta.rever { border-left: 6px solid var(--rojo); }
+.casilla .cuadro.redondo { border-radius: 99px; font-size: 13px; }
+.bien { color: var(--verde); }
