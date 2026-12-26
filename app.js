@@ -6,7 +6,7 @@
  * Cuando hay señal: sube sólo lo que cambió y el servidor arma los PDF en Drive.
  * La dirección del servidor no está en este código: se carga una vez por tablet (link con #s=… o a mano).
  */
-const VERSION_APP = '1.8';
+const VERSION_APP = '1.9';
 const CAMPOS_ITEM = ['NumeroSerie', 'NotaSerie', 'Pinado', 'Carga', 'Utiliza', 'Regresa'];
 const CAMPOS_BACKUP = ['Descripcion', 'NumeroProducto', 'NumeroSerie', 'Nota', 'Carga', 'Utiliza', 'Regresa'];
 const CAMPOS_FINAL = ['Utiliza', 'Regresa'];
@@ -36,7 +36,7 @@ const almacen = {
 let cfg = almacen.leer('cfg', {});            // { url }
 let ses = almacen.leer('sesion', null);       // { token, usuario, nombre, rol }
 let ops = almacen.leer('ops', {});            // id → { base, loc, error, fuera, subido, pdfs, pdfFallidos }
-Object.values(ops).forEach(o => { if (o.base) normalizar(o.base); if (o.loc) normalizar(o.loc); });
+Object.values(ops).forEach(o => { if (o.base) normalizar(o.base); if (o.loc) normalizar(o.loc, o.base); });
 const guardarOps = () => almacen.escribir('ops', ops);
 // PDF del programa (última revisión) de cada operación: lo que dice el servidor y lo que ya está guardado en la tablet.
 // El PDF va en la caché del navegador (puede pesar varios MB, no entra en localStorage) y lo sirve sw.js aunque no haya señal.
@@ -84,12 +84,25 @@ function marcar(vista) {
 }
 
 /** Completa lo que falta (operaciones bajadas con una versión anterior del servidor, sin parte ni encuesta). */
-function normalizar(v) {
+function normalizar(v, ref) {
   v.Items = v.Items || [];
   v.Items.forEach(i => { if (i.Pinado === undefined) i.Pinado = ''; });
   v.Backup = v.Backup || [];
   v.Partes = v.Partes || [];
   v.Encuesta = v.Encuesta || {};
+  // Certificado: el de la operación se copia en cada hoja y en la encuesta; ahí queda '' salvo que lleve otro.
+  // Antes iba sólo en las hojas: vale el de la primera que lo tenga (`ref`: lo bajado, para saber cuáles lo copiaban).
+  const antes = ref ? ref.Certificado : undefined, primera = v.Certificado === undefined;
+  if (v.Certificado === undefined) {
+    const p = v.Partes.slice().sort((a, b) => a.Hoja - b.Hoja).find(x => String(x.Certificado || '').trim());
+    v.Certificado = p ? String(p.Certificado).trim() : '';
+  }
+  v.Partes.forEach(p => {
+    const c = String(p.Certificado || '').trim();
+    p.Certificado = c === v.Certificado || (primera && c === antes) ? '' : c;
+  });
+  v.Encuesta.Certificado = String(v.Encuesta.Certificado || '').trim();
+  if (v.Encuesta.Certificado === v.Certificado) v.Encuesta.Certificado = '';
   // Inicio operativo: uno por operador (cada relevo hace el suyo). Lo bajado antes traía uno solo (InicioOperativo).
   if (!Array.isArray(v.Inicios)) {
     const e = v.InicioOperativo;
@@ -110,6 +123,15 @@ function canon(o) {
   if (Array.isArray(o)) return '[' + o.map(canon).join(',') + ']';
   if (o && typeof o === 'object') return '{' + Object.keys(o).sort().map(k => JSON.stringify(k) + ':' + canon(o[k])).join(',') + '}';
   return JSON.stringify(o === undefined ? null : o);
+}
+/** «2808» → «0008-00002808» (en Neuquén; el de Comodoro se escribe entero). Lo mismo que hace el servidor. */
+function normalizarCertificado(t, base) {
+  t = String(t || '').trim();
+  let m = /^(\d{1,4})\s*-\s*(\d{1,8})$/.exec(t);
+  if (m) return m[1].padStart(4, '0') + '-' + m[2].padStart(8, '0');
+  m = /^(\d{4})(\d{8})$/.exec(t);
+  if (m) return m[1] + '-' + m[2];
+  return /^\d{1,8}$/.test(t) && base === 'Neuquén' ? '0008-' + t.padStart(8, '0') : t;
 }
 const firmada = d => !!(d && (d.FirmaOperador || d.FirmaCliente));
 
@@ -170,6 +192,8 @@ function diferencias(ref, loc) {
   }
   // Parte (cada hoja entera) y encuesta: el PDF se arma cuando están firmados (y se rehace si se corrigen después).
   const pdf = [];
+  // Certificado: el servidor lo pone en las hojas que no tienen otro y rehace los PDF firmados que lo llevan.
+  if (loc.Certificado !== ref.Certificado) c.certificado = loc.Certificado;
   const partes = loc.Partes.filter(p => { const r = ref.Partes.find(x => x.Hoja === p.Hoja); return !r || canon(r) !== canon(p); });
   if (partes.length) c.partes = clonar(partes);
   // Hojas que estaban y ya no: se borraron en la tablet.
@@ -225,6 +249,7 @@ function aplicar(vista, c) {
     if (n >= 0) v.Partes[n] = clonar(p); else v.Partes.push(clonar(p));
   });
   v.Partes.sort((a, b) => a.Hoja - b.Hoja);
+  if ('certificado' in c) v.Certificado = c.certificado;
   if (c.encuesta) v.Encuesta = clonar(c.encuesta);
   if ('disenoFinal' in c) v.DisenoFinal = clonar(c.disenoFinal);
   if (c.checklist) {
@@ -616,7 +641,7 @@ async function subir() {
     let r;
     try {
       const pdf = dif.pdf.concat((o.pdfFallidos || []).filter(d => dif.pdf.indexOf(d) < 0));
-      const datos = { id: id, cambios: dif.cambios, pdf: pdf };
+      const datos = { id: id, cambios: dif.cambios, pdf: pdf, pagina: VERSION_APP };
       // El PDF del diseño final lleva el dibujo del esquema: lo arma la tablet (el mismo que el del programa).
       if (pdf.indexOf('diseno') >= 0 && enviado.Esquema) {
         try { datos.imagenDiseno = await Esquema.png(dibujoDiseno(enviado)); } catch (x) { /* sin dibujo: el servidor avisa y se reintenta */ }
@@ -654,8 +679,8 @@ async function subir() {
 /** Baja las operaciones en curso; lo que el operador tiene sin subir se mantiene encima. */
 async function bajar() {
   const tengo = {};
-  // Sin Esquema = bajada antes del servidor versión 30: se pide entera otra vez para que aparezca el diseño final.
-  Object.keys(ops).forEach(id => { if (ops[id].base && !ops[id].nueva && ops[id].base.Esquema) tengo[id] = ops[id].base.Version; });
+  // Sin Esquema o sin Base = bajada de un servidor anterior (versiones 30 y 59): se pide entera otra vez.
+  Object.keys(ops).forEach(id => { if (ops[id].base && !ops[id].nueva && ops[id].base.Esquema && ops[id].base.Base) tengo[id] = ops[id].base.Version; });
   const r = await llamar('operacionesCampo', { tengo: tengo });
   ultimaBajada = Date.now();
   const vigentes = new Set(r.iguales || []);
@@ -1251,13 +1276,37 @@ function cajaFirma(destino, firma, etiqueta, nombre) {
       : '<button class="firmar" data-firma="' + destino + '">✍ Tocar para firmar</button>') + '</div>';
 }
 
+/** Certificado de una hoja o de la encuesta: viene copiado el de la operación; si se escribe otro queda en amarillo y ↺ vuelve al copiado. */
+function campoCertificado(v, x, donde, etiqueta) {
+  const propio = !!x.Certificado;
+  return '<label>' + esc(etiqueta) + '<span class="con-auto"><input class="serie' + (propio ? ' manual' : '') + '" data-cert="' + donde + '" inputmode="numeric" autocomplete="off" value="' +
+    esc(x.Certificado || v.Certificado) + '">' + (propio && v.Certificado ? '<button class="auto" data-certauto="' + donde + '" title="Volver al del pozo (' + esc(v.Certificado) + ')">↺</button>' : '') + '</span></label>';
+}
+/** Dónde está cada certificado: 'op' el de la operación, 'hoja' el de la hoja que se ve, 'enc' el de la encuesta. */
+const duenioCertificado = (v, donde) => (donde === 'hoja' ? hojaActual(v) : donde === 'enc' ? v.Encuesta : v);
+function escribirCertificado(v, donde, texto) {
+  const x = duenioCertificado(v, donde), n = normalizarCertificado(texto, v.Base);
+  if (!x) return;
+  x.Certificado = donde !== 'op' && n === v.Certificado ? '' : n;
+  if (donde === 'op') v.Partes.concat(v.Encuesta).forEach(y => { if (y.Certificado === n) y.Certificado = ''; });
+}
+
+/** El de la operación: lo puede cargar cualquiera de los operadores y se copia en las hojas y en la encuesta. */
+function tarjetaCertificado(v) {
+  const crd = v.Base === 'Comodoro';
+  return '<section class="tarjeta cert"><label>Certificado N°<input class="serie" data-cert="op" inputmode="numeric" autocomplete="off" value="' + esc(v.Certificado) +
+    '" placeholder="' + (crd ? '0000-00000000' : '0008-0000…') + '"></label><p class="ayuda">' +
+    (crd ? 'Escribilo entero, con el punto de venta.' : 'Escribí sólo los últimos números: con 2808 queda 0008-00002808.') +
+    ' Se copia solo en todas las hojas y en la encuesta; si alguna lleva otro, se cambia ahí.</p></section>';
+}
+
 function vistaParte(o) {
   const v = o.loc;
   const p = hojaActual(v);
-  if (!p) return '<section class="tarjeta"><p>Todavía no hay parte operativo para esta operación.</p><button class="primario grande" data-accion="nuevaHoja">Empezar el parte (hoja 1)</button></section>';
+  if (!p) return tarjetaCertificado(v) + '<section class="tarjeta"><p>Todavía no hay parte operativo para esta operación.</p><button class="primario grande" data-accion="nuevaHoja">Empezar el parte (hoja 1)</button></section>';
   // Relevos: cada operador hace su hoja (hoja 1 el primero, hoja 2 el que lo releva…). La hoja firmada por otro operador queda de sólo lectura.
   const nombreCorto = n => String(n || '').trim().split(/\s+/)[0];
-  let s = '<div class="hojas">' + v.Partes.map(x => '<button class="' + (x.Hoja === p.Hoja ? 'activa' : '') + '" data-hoja="' + x.Hoja + '">Hoja ' + x.Hoja +
+  let s = tarjetaCertificado(v) + '<div class="hojas">' + v.Partes.map(x => '<button class="' + (x.Hoja === p.Hoja ? 'activa' : '') + '" data-hoja="' + x.Hoja + '">Hoja ' + x.Hoja +
     (x.Operador ? ' · ' + esc(nombreCorto(x.Operador)) : '') + (firmada(x) ? ' ✓' : '') + '</button>').join('') +
     '<button data-accion="nuevaHoja">+ Nueva hoja</button></div>';
   const ultima = v.Partes[v.Partes.length - 1];
@@ -1272,8 +1321,8 @@ function vistaParte(o) {
     s += '<p class="ayuda">La hoja ' + p.Hoja + ' está firmada: ya no se puede borrar.</p>';
   const abrir = bloqueada ? '<fieldset class="solo-lectura" disabled>' : '<fieldset>';
   if (bloqueada) s += '<p class="alerta suave">Hoja ' + p.Hoja + ' de ' + esc(p.Operador || 'otro operador') + (firmada(p) ? ', firmada' : '') + ': sólo lectura. Cada operador carga su propia hoja.</p>';
-  s += abrir + '<section class="tarjeta"><div class="fila3"><label>Certificado N°<input data-pt="Certificado" value="' + esc(p.Certificado) + '"></label>' +
-    '<label>Nivel (m)<input type="number" inputmode="decimal" step="any" data-pt="NivelM" data-num="1" value="' + esc(numVal(p.NivelM)) + '"></label>' +
+  // Con una sola hoja, el suyo es el de arriba.
+  s += abrir + '<section class="tarjeta">' + (v.Partes.length > 1 || p.Certificado ? campoCertificado(v, p, 'hoja', 'Certificado de la hoja ' + p.Hoja) : '') + '<div class="fila2"><label>Nivel (m)<input type="number" inputmode="decimal" step="any" data-pt="NivelM" data-num="1" value="' + esc(numVal(p.NivelM)) + '"></label>' +
     '<label>Empaquetado en BDP<input data-pt="EmpaquetadoBdp" value="' + esc(p.EmpaquetadoBdp) + '" placeholder="ej. 11.000 lbs peso"></label></div></section>';
 
   s += '<h3>Pruebas hidráulicas</h3>';
@@ -1525,7 +1574,8 @@ const CALIFICACIONES = ['Excelente', 'Muy bueno', 'Bueno', 'Regular', 'Malo'];
 
 function vistaEncuesta(o) {
   const e = o.loc.Encuesta;
-  let s = '<section class="tarjeta"><p class="ayuda">La completa el representante del cliente. Pasale la tablet.</p><div class="fila2">' +
+  let s = '<section class="tarjeta"><p class="ayuda">La completa el representante del cliente. Pasale la tablet.</p>' +
+    campoCertificado(o.loc, e, 'enc', 'Certificado N°') + (o.loc.Certificado || e.Certificado ? '' : '<p class="alerta suave">Falta el N° de certificado: cargalo en la pestaña Parte y se copia acá.</p>') + '<div class="fila2">' +
     '<label>Fecha<input type="date" data-en="Fecha" value="' + esc(e.Fecha || '') + '"></label>' +
     '<label>Encuestado (representante del cliente)<input data-en="Encuestado" value="' + esc(e.Encuestado || '') + '"></label></div></section>';
   ITEMS_ENCUESTA.forEach(([k, t], n) => {
@@ -1597,6 +1647,7 @@ document.addEventListener('input', e => {
   const d = el.dataset;
   if (d.it !== undefined) cambio(v => { const it = v.Items.find(x => x.i === Number(d.it)); if (it) it[d.k] = el.value; });
   else if (d.bk !== undefined) cambio(v => { const b = buscarBk(v, d.bk); if (b) b[d.k] = el.value; });
+  else if (d.cert) cambio(v => escribirCertificado(v, d.cert, el.value));
   else if (d.pt) cambio(v => { const p = hojaActual(v); if (p) p[d.pt] = d.num ? numero(el.value) : el.value; });
   else if (d.pr !== undefined) cambio(v => { const p = hojaActual(v); const x = p && p.Pruebas[Number(d.pr)]; if (x) x[d.k] = d.num ? numero(el.value) : el.value; if (d.k === 'Tipo') ui.repintar = true; });
   else if (d.rg !== undefined) cambio(v => { const p = hojaActual(v); const r = p && p.Renglones[Number(d.rg)]; if (r) r[d.k] = d.k === 'Fecha' ? (el.value || null) : el.value; });
@@ -1609,6 +1660,15 @@ document.addEventListener('input', e => {
   else if (d.cf) cambio(v => { v.ChecklistFinal[d.cf] = el.value; });
   else if (d.ck) cambio(v => { const c = tomarMiChk(v); c[d.ck] = d.ck === 'Fecha' || d.ck === 'FechaFinal' ? (el.value || null) : el.value; });
   else if (d.cp !== undefined) cambio(v => { const x = tomarMiChk(v).Productos[Number(d.cp)]; if (x) x[d.k] = el.value; });
+});
+
+// Al salir del certificado se ve completo («2808» → «0008-00002808»).
+document.addEventListener('change', e => {
+  const donde = e.target.dataset.cert;
+  if (!donde) return;
+  const v = opActual().loc, x = duenioCertificado(v, donde);
+  e.target.value = (x && x.Certificado) || v.Certificado;
+  ui.repintar = true;
 });
 
 document.addEventListener('focusout', () => { setTimeout(() => { if (ui.repintar) pintar(); }, 0); });
@@ -1645,6 +1705,7 @@ function clic(b) {
     ui.pestana = v.Etapa === 'Cierre' ? (firmada(v.Encuesta) ? 'final' : 'encuesta') : !inicioCompleto(miInicio(v)) ? 'inicio' : v.Etapa === 'EnOperacion' ? 'parte' : 'inicial';
     pintar(); window.scrollTo(0, 0); return;
   }
+  if (d.certauto) { cambio(v => { duenioCertificado(v, d.certauto).Certificado = ''; }); pintar(); return; }
   if (d.hoja) { ui.hoja = Number(d.hoja); pintar(); return; }
   if (d.ctl) {
     cambio(v => { const e = tomarMiInicio(v); e.Controles[d.ctl] = e.Controles[d.ctl] === d.val ? undefined : d.val; if (!e.Controles[d.ctl]) delete e.Controles[d.ctl]; completarInicio(e); });
@@ -1761,7 +1822,7 @@ const acciones = {
     if (!usuario || !clave) { avisar('Falta el usuario o la clave.', true); return; }
     try {
       const r = await llamar('ingresar', { usuario: usuario, clave: clave, equipo: 'Tablet · ' + (navigator.userAgent.match(/Android[^;)]*/) || ['navegador'])[0] });
-      ses = { token: r.token, usuario: r.usuario, nombre: r.nombre, rol: r.rol };
+      ses = { token: r.token, usuario: r.usuario, nombre: r.nombre, rol: r.rol, base: r.base || '' };
       almacen.escribir('sesion', ses); almacen.escribir('ultimoUsuario', usuario);
       cargarEventos(); cargarCaps();
       // Con «Enter» el cursor queda en la clave y la pantalla no se rehacía.
@@ -1827,7 +1888,7 @@ const acciones = {
     if (!d.Cliente) { avisar('Falta el cliente.', true); $('#nvCliente').focus(); return; }
     if (!d.TipoInstalacion) d.TipoInstalacion = 'Servicio';
     const id = (crypto.randomUUID ? crypto.randomUUID() : Array.from(crypto.getRandomValues(new Uint8Array(16))).map(b => b.toString(16).padStart(2, '0')).join('')).replace(/-/g, '');
-    const vista = normalizar(Object.assign({ Id: id, Version: 0, Revision: '00', Etapa: 'EnOperacion', FechaDiseno: hoy(), CreadaEnCampo: true,
+    const vista = normalizar(Object.assign({ Id: id, Version: 0, Revision: '00', Etapa: 'EnOperacion', FechaDiseno: hoy(), CreadaEnCampo: true, Base: ses.base || '',
       Preparacion: { Origen: 'BaseTexproil', Mixto: false, Almacen: '', Toolman: '', ControladoPor: '', Operador: ses.nombre, Fecha: hoy(), Observaciones: '' },
       ChecklistFinal: { Fecha: '', Operador: '', ControladoPor: '', Observaciones: '' }, Cierre: { Inicio: hoy(), Fin: '' } }, d));
     // La base es la misma operación vacía: lo que se cargue después sube como cualquier cambio, una vez creada en el servidor.

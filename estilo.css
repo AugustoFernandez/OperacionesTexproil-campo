@@ -153,3 +153,7 @@ section > .casilla { width: 100%; text-align: left; }
 .pregunta.rever { border-left: 6px solid var(--rojo); }
 .casilla .cuadro.redondo { border-radius: 99px; font-size: 13px; }
 .bien { color: var(--verde); }
+/* Certificado de una hoja o de la encuesta: copiado del de la operación; amarillo si lleva otro (↺ vuelve al copiado). */
+.con-auto { display: flex; gap: 8px; align-items: stretch; margin-top: 4px; }
+.con-auto input { margin-top: 0; min-width: 0; }
+.con-auto input.manual { background: #fff7d6; border-color: #e0b400; font-weight: 700; }
