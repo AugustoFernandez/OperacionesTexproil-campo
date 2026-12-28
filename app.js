@@ -6,7 +6,7 @@
  * Cuando hay señal: sube sólo lo que cambió y el servidor arma los PDF en Drive.
  * La dirección del servidor no está en este código: se carga una vez por tablet (link con #s=… o a mano).
  */
-const VERSION_APP = '1.9';
+const VERSION_APP = '1.10';
 const CAMPOS_ITEM = ['NumeroSerie', 'NotaSerie', 'Pinado', 'Carga', 'Utiliza', 'Regresa'];
 const CAMPOS_BACKUP = ['Descripcion', 'NumeroProducto', 'NumeroSerie', 'Nota', 'Carga', 'Utiliza', 'Regresa'];
 const CAMPOS_FINAL = ['Utiliza', 'Regresa'];
@@ -1572,12 +1572,23 @@ const ITEMS_ENCUESTA = [['Informes', 'Informes técnicos entregados al cliente']
   ['Qhse', 'Práctica HSE (comportamiento, respeto de normas y procedimientos)']];
 const CALIFICACIONES = ['Excelente', 'Muy bueno', 'Bueno', 'Regular', 'Malo'];
 
+/** El representante del cliente de la última hoja del parte que lo tenga: es el que se propone en la encuesta. */
+function representanteDelParte(v) {
+  const p = (v.Partes || []).slice().sort((a, b) => b.Hoja - a.Hoja).find(x => String(x.RepresentanteCliente || '').trim());
+  return p ? String(p.RepresentanteCliente).trim() : '';
+}
+
 function vistaEncuesta(o) {
   const e = o.loc.Encuesta;
+  // El nombre se propone del parte; queda guardado al firmar el cliente (o si se escribe).
+  const propio = String(e.Encuestado || '').trim(), propuesto = propio ? '' : representanteDelParte(o.loc);
+  const ayudaNombre = e.FirmaCliente && !propio ? '<p class="alerta suave">La encuesta está firmada sin el nombre de quien la firmó: escribilo acá.</p>'
+    : propuesto && !e.FirmaCliente ? '<p class="ayuda">El nombre viene del parte. Si la encuesta la firma otra persona, cambialo.</p>' : '';
   let s = '<section class="tarjeta"><p class="ayuda">La completa el representante del cliente. Pasale la tablet.</p>' +
     campoCertificado(o.loc, e, 'enc', 'Certificado N°') + (o.loc.Certificado || e.Certificado ? '' : '<p class="alerta suave">Falta el N° de certificado: cargalo en la pestaña Parte y se copia acá.</p>') + '<div class="fila2">' +
     '<label>Fecha<input type="date" data-en="Fecha" value="' + esc(e.Fecha || '') + '"></label>' +
-    '<label>Encuestado (representante del cliente)<input data-en="Encuestado" value="' + esc(e.Encuestado || '') + '"></label></div></section>';
+    '<label>Encuestado (representante del cliente)<input data-en="Encuestado" value="' + esc(propio || (e.FirmaCliente ? '' : propuesto)) + '"' +
+    (e.FirmaCliente && propuesto ? ' placeholder="' + esc('En el parte: ' + propuesto) + '"' : '') + '></label></div>' + ayudaNombre + '</section>';
   ITEMS_ENCUESTA.forEach(([k, t], n) => {
     s += '<section class="herr"><div class="herr-tit"><span class="num">' + (n + 1) + '</span>' + esc(t) + '</div><div class="calif">' +
       CALIFICACIONES.map(c => '<button class="' + (e[k] === c ? 'si' : '') + '" data-cal="' + k + '" data-val="' + c + '">' + c + '</button>').join('') + '</div></section>';
@@ -1735,11 +1746,23 @@ function clic(b) {
       cambio(v => { const x = destino(v); if (x) x[campo] = ''; }); pintar(); return;
     }
     const x0 = doc === 'diseno' ? (opActual().loc.DisenoFinal || {}) : destino(opActual().loc);
-    const nombre = campo === 'FirmaOperador' ? (x0.Operador || ses.nombre) : (doc === 'encuesta' ? x0.Encuestado : x0.RepresentanteCliente);
+    // El cliente no firma la encuesta sin que quede su nombre: vale lo que se ve en el casillero (lo escrito o lo que vino del parte).
+    let encuestado = null;
+    if (doc === 'encuesta' && campo === 'FirmaCliente') {
+      const caja = document.querySelector('[data-en="Encuestado"]');
+      encuestado = String(caja ? caja.value : x0.Encuestado || '').trim();
+      if (!encuestado) {
+        alert('Falta el nombre del encuestado (el representante del cliente que firma). Escribilo arriba y después firmá.');
+        if (caja) { caja.scrollIntoView({ block: 'center' }); caja.focus(); }
+        return;
+      }
+    }
+    const nombre = campo === 'FirmaOperador' ? (x0.Operador || ses.nombre) : (doc === 'encuesta' ? encuestado : x0.RepresentanteCliente);
     abrirFirma((campo === 'FirmaOperador' ? 'Firma del operador' : 'Firma del representante del cliente') + (nombre ? ': ' + nombre : ''), url => {
       cambio(v => {
         const x = destino(v); if (!x) return;
         x[campo] = url;
+        if (encuestado) x.Encuestado = encuestado;
         if (campo === 'FirmaOperador' && !x.Operador) x.Operador = ses.nombre;
         if ((doc === 'encuesta' || doc === 'diseno') && !x.Fecha) x.Fecha = hoy();
       });
