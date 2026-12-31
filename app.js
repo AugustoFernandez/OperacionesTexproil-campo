@@ -6,7 +6,7 @@
  * Cuando hay señal: sube sólo lo que cambió y el servidor arma los PDF en Drive.
  * La dirección del servidor no está en este código: se carga una vez por tablet (link con #s=… o a mano).
  */
-const VERSION_APP = '1.10';
+const VERSION_APP = '1.11';
 const CAMPOS_ITEM = ['NumeroSerie', 'NotaSerie', 'Pinado', 'Carga', 'Utiliza', 'Regresa'];
 const CAMPOS_BACKUP = ['Descripcion', 'NumeroProducto', 'NumeroSerie', 'Nota', 'Carga', 'Utiliza', 'Regresa'];
 const CAMPOS_FINAL = ['Utiliza', 'Regresa'];
@@ -642,9 +642,9 @@ async function subir() {
     try {
       const pdf = dif.pdf.concat((o.pdfFallidos || []).filter(d => dif.pdf.indexOf(d) < 0));
       const datos = { id: id, cambios: dif.cambios, pdf: pdf, pagina: VERSION_APP };
-      // El PDF del diseño final lleva el dibujo del esquema: lo arma la tablet (el mismo que el del programa).
+      // El PDF del diseño final lleva el dibujo del esquema: lo arma la tablet (el mismo que el del programa), un PNG por hoja.
       if (pdf.indexOf('diseno') >= 0 && enviado.Esquema) {
-        try { datos.imagenDiseno = await Esquema.png(dibujoDiseno(enviado)); } catch (x) { /* sin dibujo: el servidor avisa y se reintenta */ }
+        try { datos.imagenesDiseno = await Promise.all(hojasDiseno(enviado).map(h => Esquema.png(h))); } catch (x) { /* sin dibujo: el servidor avisa y se reintenta */ }
       }
       r = await llamar('guardarCampo', datos);
     } catch (x) {
@@ -1461,8 +1461,8 @@ function editarRenglon(d, n, k, resto, valor) {
   }
 }
 
-/** El esquema (SVG) del diseño final, o el del programa si todavía no se cambió nada. */
-function dibujoDiseno(v) {
+/** Lo que se dibuja del diseño final, o del programa si todavía no se cambió nada. */
+function datosDibujoDiseno(v) {
   const E = v.Esquema, renglones = renglonesDiseno(v);
   const items = Esquema.calcular(renglones, referenciaDiseno(v));
   const series = seriesDiseno(v, renglones);
@@ -1472,9 +1472,19 @@ function dibujoDiseno(v) {
   const fij = p => Esquema.formatear(p.centroProf === null ? p.base : p.centroProf, 2) + ' m';
   if (packers.length === 1) enc.push([packers[0].centroProf === null ? 'Prof. de fijación packer' : 'Prof. packer (centro de gomas)', fij(packers[0])]);
   else if (packers.length > 1) enc.push(['Prof. de fijación packers', packers.map(p => 'ítem ' + p.numero + ': ' + fij(p)).join('   ·   ')]);
-  return Esquema.generar({ encabezado: enc, items: items, largoBha: Esquema.largoBha(renglones), pintarTexproil: E.PintarTexproil,
-    punzados: E.Punzados, casing: E.Casing, pbd: E.PbdM, serie: true });
+  return { encabezado: enc, items: items, largoBha: Esquema.largoBha(renglones), pintarTexproil: E.PintarTexproil,
+    punzados: E.Punzados, casing: E.Casing, pbd: E.PbdM, serie: true };
 }
+
+/** El esquema de corrido, para la pantalla. */
+const dibujoDiseno = v => Esquema.generar(datosDibujoDiseno(v));
+
+/**
+ * El esquema para el PDF: siempre a todo el ancho y, si es largo, en varias hojas. Los altos son lo que entra en una A4 del PDF que
+ * arma el servidor (htmlDisenoFinal): la primera lleva el título del documento y la última las observaciones y las firmas.
+ */
+const HOJAS_DISENO = { unica: 1360, primera: 1740, otras: 1860, ultima: 1480, achiqueUnica: 0.6 };
+const hojasDiseno = v => Esquema.generarHojas(datosDibujoDiseno(v), HOJAS_DISENO);
 
 /** Mientras escribe: rehace el dibujo y las profundidades de los otros renglones sin rehacer la pantalla (no pierde el teclado). */
 function refrescarDiseno() {

@@ -1,5 +1,5 @@
 // Guarda la página en el celular para que abra sin señal. tools\publicar-campo.ps1 cambia VERSION en cada publicación.
-const VERSION = 'crm-20261228-113713';
+const VERSION = 'crm-20261231-200230';
 const ARCHIVOS = ['./', 'index.html', 'app.js', 'estilo.css', 'manifest.webmanifest', 'logo.png', 'icono-192.png', 'icono-512.png'];
 
 self.addEventListener('install', e => {

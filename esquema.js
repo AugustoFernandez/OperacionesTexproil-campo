@@ -2,6 +2,7 @@
 // Esquema de instalación final, igual al del programa de la PC (src/OperacionesTexproil.Docs/Esquema/GeneradorEsquema.cs y
 // FormasHerramientas.cs): encabezado, columna «Esquema» con cabezal, casing, herramientas y globos, y la tabla al lado.
 // Es una copia de ese dibujo: si se cambia allá, cambiarlo acá también. Devuelve SVG (y PNG para el PDF).
+// generar = todo en un dibujo (la pantalla); generarHojas = repartido en hojas del mismo ancho (el PDF).
 
 const Esquema = (() => {
   // ------------------------------------------------------------ figuras y SVG (Escena.cs, SvgEscena.cs)
@@ -374,6 +375,8 @@ const Esquema = (() => {
   const ANCHO_COL_ESQUEMA = 380, ALTO_CABECERA_TABLA = 64, ALTO_CUERPO_MINIMO = 1440;
   const TAM_TABLA = 17, INTERLINEA_TABLA = 21, ALTO_RENGLON_MIN = 46, ALTO_RENGLON_VACIO = 50, ALTO_PIE = 54;
   const ALTO_CABEZAL = 96, MARGEN_FONDO = 46, RADIO_GLOBO = 17, SEPARACION_GLOBOS = 40, MEDIO_CASING = 96;
+  const TITULO = 'TEXPROIL  —  Diseño Instalación Final';
+  const ALTO_NOTA_PIE = 56, ACHIQUE_MAXIMO = 0.78;
   const LINEA = NEGRO, SALMON = hex('FCD5B4'), AMARILLO = hex('FFC000'), GRIS_CLARO = hex('F2F2F2'), GRIS_TEXTO = hex('808080'), ROJO_PUNZADO = hex('D62728');
 
   function fondoCelda(h) {
@@ -382,25 +385,18 @@ const Esquema = (() => {
     return rgba(claro(c.r), claro(c.g), claro(c.b));
   }
 
-  /**
-   * d = { titulo, encabezado: [[etiqueta, valor]], items: calcular(...), pintarTexproil, punzados: [{TopeM, BaseM, Capa}],
-   *       casing: [{Od, Pulgadas, LibrajeLbPie, DesdeM, HastaM}], pbd, mostrarEncabezado,
-   *       serie: con la columna «N° de serie» a la derecha (diseño final; cada item trae .serie) }
-   */
-  function generar(d) {
-    const e = escena(ANCHO);
-    let y = MARGEN;
-    const items = d.items || [];
-    const colorDeItem = it => colorDe(it.r, d.pintarTexproil);
-    if (d.mostrarEncabezado !== false) y = encabezado(e, d, y) + 20;
+  const suma = l => l.reduce((a, b) => a + b, 0);
 
-    const xTabla = MARGEN + ANCHO_COL_ESQUEMA, anchoTabla = ANCHO - MARGEN - xTabla;
+  function columnas(d) {
     const cols = d.serie
       ? [['Ítem', 56], ['Cant.', 64], ['Descripción', 0], ['OD\n(mm)', 80], ['ID\n(mm)', 80], ['Largo\n(m)', 96], ['Prof. base\n(m)', 112], ['N° de\nserie', 150]]
       : [['Ítem', 64], ['Cant.', 72], ['Descripción', 0], ['OD\n(mm)', 84], ['ID\n(mm)', 84], ['Largo\n(m)', 104], ['Prof. base\n(m)', 118]];
-    cols[2][1] = anchoTabla - cols.reduce((a, c) => a + c[1], 0);
+    cols[2][1] = ANCHO - 2 * MARGEN - ANCHO_COL_ESQUEMA - suma(cols.map(c => c[1]));
+    return cols;
+  }
 
-    // Como en la sarta del programa: el packer con su centro de gomas va en dos renglones (hasta el centro de gomas y «Resto de packer»).
+  // Como en la sarta del programa: el packer con su centro de gomas va en dos renglones (hasta el centro de gomas y «Resto de packer»).
+  function renglonesDe(d, items, cols) {
     const renglones = [];
     const agregar = (celdas, fondo, resto) => {
       const lineas = cortar(celdas[2], TAM_TABLA, cols[2][1] - 16);
@@ -409,7 +405,7 @@ const Esquema = (() => {
       renglones.push({ celdas, lineas, lineasSerie, alto: Math.max(ALTO_RENGLON_MIN, 14 + n * INTERLINEA_TABLA), fondo, resto });
     };
     items.forEach(c => {
-      const r = c.r, fondo = fondoCelda(colorDeItem(c));
+      const r = c.r, fondo = fondoCelda(colorDe(r, d.pintarTexproil));
       const od = formatear(r.OdMm), id = formatear(r.IdMm), largo = Number(r.LargoM) || 0;
       const cg = esPacker(r.TipoDibujo) && r.CentroGomasM !== null && r.CentroGomasM !== undefined && r.CentroGomasM !== '' ? Number(r.CentroGomasM) : null;
       if (c.centroProf !== null && cg !== null && cg < largo) {
@@ -417,24 +413,128 @@ const Esquema = (() => {
         agregar(['', '', 'Resto de packer', '', '', formatear(sumar(largo, -cg), 2), formatear(c.base, 2), ''], fondo, true);
       } else agregar([String(c.numero), String(r.Cantidad || 1), r.Descripcion || '', od, id, formatear(largo, 2), formatear(c.base, 2), c.serie || ''], fondo, false);
     });
+    return renglones;
+  }
 
-    const punzados = (d.punzados || []).slice().sort((a, b) => a.TopeM - b.TopeM);
-    const nota = punzados.length ? 'Punzados: ' + punzados.map(p => formatear(p.TopeM, 1) + ' – ' + formatear(p.BaseM, 1) + ' m' + (String(p.Capa || '').trim() ? ' (' + p.Capa + ')' : '')).join('   ·   ') : null;
-    const lineasPunzados = nota ? cortar(nota, 15, anchoTabla - 24) : [];
-    const altoNotaPunzados = lineasPunzados.length ? 16 + lineasPunzados.length * 20 : 0;
-    const altoTablaUsado = ALTO_CABECERA_TABLA + renglones.reduce((a, r) => a + r.alto, 0) + ALTO_PIE + altoNotaPunzados;
+  const punzadosDe = d => (d.punzados || []).slice().sort((a, b) => a.TopeM - b.TopeM);
+  function lineasPunzadosDe(d, cols) {
+    const l = punzadosDe(d);
+    return l.length ? cortar('Punzados: ' + l.map(p => formatear(p.TopeM, 1) + ' – ' + formatear(p.BaseM, 1) + ' m' + (String(p.Capa || '').trim() ? ' (' + p.Capa + ')' : '')).join('   ·   '),
+      15, suma(cols.map(c => c[1])) - 24) : [];
+  }
+  const altoNotaDe = lineas => lineas.length ? 16 + lineas.length * 20 : 0;
+  /** Lo más profundo debajo de la sarta: punzados y PBD. */
+  function fondoDe(d) {
+    const l = d.punzados || [];
+    return Math.max(l.length ? Math.max.apply(null, l.map(p => p.BaseM)) : -Infinity, d.pbd === null || d.pbd === undefined ? -Infinity : d.pbd);
+  }
+  const altoBajoSartaDe = d => { const it = d.items || []; return fondoDe(d) > (it.length ? it[it.length - 1].base : 0) ? 150 : 40; };
+
+  /**
+   * d = { titulo, encabezado: [[etiqueta, valor]], items: calcular(...), pintarTexproil, punzados: [{TopeM, BaseM, Capa}],
+   *       casing: [{Od, Pulgadas, LibrajeLbPie, DesdeM, HastaM}], pbd, mostrarEncabezado,
+   *       serie: con la columna «N° de serie» a la derecha (diseño final; cada item trae .serie) }
+   * Todo el esquema en un solo dibujo, tan alto como haga falta (la pantalla).
+   */
+  const generar = d => dibujar(d, null);
+
+  /**
+   * El esquema para imprimir: siempre del mismo ancho, así los márgenes no dependen de cuántos ítems tiene la sarta. Si es largo
+   * sigue en otras hojas, repartido parejo y sin cortar ninguna herramienta (se prefiere cortar en un tubing).
+   * m = alto de las hojas, en unidades del dibujo: primera, otras (como en el programa) y, si abajo van las firmas, ultima y unica
+   * (cuando entra todo en una) y achiqueUnica (hasta cuánto se achican las herramientas para que entre en una sola).
+   */
+  const generarHojas = (d, m) => repartir(d, Object.assign({ primera: 1700, otras: 1800 }, m)).map(h => dibujar(d, h));
+
+  function repartir(d, m) {
+    const items = d.items || [], n = items.length, cols = columnas(d);
+    const conEnc = d.mostrarEncabezado !== false;
+    const encPrimera = MARGEN + (conEnc ? encabezado(escena(ANCHO), d, 0) + 20 : 0);
+    const encOtras = MARGEN + (conEnc ? encabezadoOtraHoja(escena(ANCHO), d, 0, 2, 2) + 20 : 0);
+    const altos = items.map(c => altoNatural(c.r));
+    const filas = items.map(c => suma(renglonesDe(d, [c], cols).map(r => r.alto)));
+    const notaPunzados = altoNotaDe(lineasPunzadosDe(d, cols)), bajo = altoBajoSartaDe(d);
+    const altoHoja = (primera, ultima) => primera && ultima ? m.unica || m.primera : ultima ? m.ultima || m.otras : primera ? m.primera : m.otras;
+
+    // Qué parte de la hoja ocupan los ítems [i, j): más de 1 no entra.
+    const ocupa = (i, j, primera, ultima) => {
+      const cuerpo = altoHoja(primera, ultima) - (primera ? encPrimera : encOtras) - ALTO_NOTA_PIE;
+      const fijoDibujo = ALTO_CABECERA_TABLA + (primera ? ALTO_CABEZAL + 4 : 0) + (ultima ? bajo + MARGEN_FONDO : 0);
+      const fijoTabla = ALTO_CABECERA_TABLA + ALTO_PIE + (ultima ? notaPunzados : 0);
+      const achique = primera && ultima && m.achiqueUnica || ACHIQUE_MAXIMO;
+      return Math.max(suma(altos.slice(i, j)) * achique / Math.max(1, cuerpo - fijoDibujo), suma(filas.slice(i, j)) / Math.max(1, cuerpo - fijoTabla));
+    };
+    const unica = [{ numero: 1, de: 1, desde: 0, hasta: n, alto: altoHoja(true, true) }];
+    if (!n || ocupa(0, n, true, true) <= 1) return unica;
+
+    // La menor cantidad de hojas en que entra; de los repartos posibles, el más parejo.
+    for (let k = 2; k <= n; k++) {
+      const costo = [], corte = [];
+      for (let h = 0; h <= k; h++) { costo.push(new Array(n + 1).fill(Infinity)); corte.push(new Array(n + 1).fill(0)); }
+      costo[0][0] = 0;
+      for (let h = 1; h <= k; h++) for (let j = h; j <= n; j++) {
+        if (h === k && j !== n) continue;
+        for (let i = h - 1; i < j; i++) {
+          if (costo[h - 1][i] === Infinity) continue;
+          const o = ocupa(i, j, h === 1, h === k);
+          // Un ítem solo que no entra (no debería pasar) va igual, para no quedarse sin esquema.
+          if (o > 1 && j - i > 1) continue;
+          const enTubing = j === n || esTubular(items[j - 1].r.TipoDibujo) || esTubular(items[j].r.TipoDibujo);
+          const c = costo[h - 1][i] + (1 - o) * (1 - o) + (enTubing ? 0 : 0.05);
+          if (c < costo[h][j]) { costo[h][j] = c; corte[h][j] = i; }
+        }
+      }
+      if (costo[k][n] === Infinity) continue;
+      const hojas = [];
+      for (let h = k, j = n; h >= 1; j = corte[h][j], h--) hojas.unshift({ numero: h, de: k, desde: corte[h][j], hasta: j, alto: altoHoja(h === 1, h === k) });
+      return hojas;
+    }
+    return unica;
+  }
+
+  /** hoja = null: todo en un solo dibujo. */
+  function dibujar(d, hoja) {
+    const e = escena(ANCHO);
+    let y = MARGEN;
+    const primera = !hoja || hoja.numero === 1, ultima = !hoja || hoja.numero === hoja.de;
+    const todos = d.items || [], desde = hoja ? hoja.desde : 0, items = hoja ? todos.slice(desde, hoja.hasta) : todos;
+    const colorDeItem = it => colorDe(it.r, d.pintarTexproil);
+    if (d.mostrarEncabezado !== false) y = (primera ? encabezado(e, d, y) : encabezadoOtraHoja(e, d, y, hoja.numero, hoja.de)) + 20;
+
+    const xTabla = MARGEN + ANCHO_COL_ESQUEMA, cols = columnas(d);
+    const renglones = renglonesDe(d, items, cols);
+    const punzados = punzadosDe(d);
+    // Los punzados y el largo total van al pie de la última hoja.
+    const lineasPunzados = ultima ? lineasPunzadosDe(d, cols) : [];
+    const altoNotaPunzados = altoNotaDe(lineasPunzados);
+    const altoTablaUsado = ALTO_CABECERA_TABLA + suma(renglones.map(r => r.alto)) + ALTO_PIE + altoNotaPunzados;
 
     const altos = items.map(c => altoNatural(c.r));
-    const maxPunzado = punzados.length ? Math.max.apply(null, punzados.map(p => p.BaseM)) : -Infinity;
     const profFinal = items.length ? items[items.length - 1].base : 0;
-    const fondo = Math.max(maxPunzado, d.pbd === null || d.pbd === undefined ? -Infinity : d.pbd);
-    const punzadosAbajo = fondo > profFinal;
-    const altoBajoSarta = punzadosAbajo ? 150 : 40;
-    const altoDibujoNecesario = ALTO_CABECERA_TABLA + ALTO_CABEZAL + altos.reduce((a, b) => a + b, 0) + altoBajoSarta + MARGEN_FONDO;
-    const altoCuerpo = Math.max(ALTO_CUERPO_MINIMO, Math.max(altoTablaUsado + ALTO_RENGLON_VACIO, altoDibujoNecesario));
+    const fondo = fondoDe(d);
+    const punzadosAbajo = ultima && fondo > profFinal;
+    const altoBajoSarta = ultima ? altoBajoSartaDe(d) : 0, margenFondo = ultima ? MARGEN_FONDO : 0;
+    let altoCuerpo;
+    if (!hoja) {
+      const altoDibujoNecesario = ALTO_CABECERA_TABLA + ALTO_CABEZAL + suma(altos) + altoBajoSarta + margenFondo;
+      altoCuerpo = Math.max(ALTO_CUERPO_MINIMO, Math.max(altoTablaUsado + ALTO_RENGLON_VACIO, altoDibujoNecesario));
+    } else {
+      // El cuerpo llena la hoja. Las herramientas se achican un poco si hace falta y, si la hoja no termina la sarta y no tiene
+      // tubing que estirar, se alargan para que la sarta llegue al borde (o el cuerpo se acorta, si tendrían que alargarse mucho).
+      altoCuerpo = hoja.alto - ALTO_NOTA_PIE - y;
+      const fijo = ALTO_CABECERA_TABLA + (primera ? ALTO_CABEZAL + 4 : 0) + altoBajoSarta + margenFondo;
+      const total = Math.max(1, suma(altos));
+      let factor = (altoCuerpo - fijo) / total;
+      if (factor > 1 && (ultima || items.some(c => c.r.TipoDibujo === 'Tubing'))) factor = 1;
+      else if (factor > 1.3) {
+        altoCuerpo = Math.min(altoCuerpo, Math.max(altoTablaUsado, fijo + total * 1.3));
+        factor = (altoCuerpo - fijo) / total;
+      }
+      for (let i = 0; i < altos.length; i++) altos[i] *= factor;
+    }
     const yCuerpo = y, yFinCuerpo = yCuerpo + altoCuerpo;
 
-    tabla(e, cols, xTabla, yCuerpo, yFinCuerpo, renglones, d.largoBha, lineasPunzados, altoNotaPunzados);
+    tabla(e, cols, xTabla, yCuerpo, yFinCuerpo, renglones, d.largoBha, lineasPunzados, altoNotaPunzados, ultima ? null : 'La instalación continúa en la hoja ' + (hoja.numero + 1));
 
     // Columna del esquema
     e.rect(MARGEN, yCuerpo, ANCHO_COL_ESQUEMA, ALTO_CABECERA_TABLA, AMARILLO, trazo(LINEA, 2));
@@ -442,11 +542,12 @@ const Esquema = (() => {
     e.rect(MARGEN, yCuerpo + ALTO_CABECERA_TABLA, ANCHO_COL_ESQUEMA, altoCuerpo - ALTO_CABECERA_TABLA, null, trazo(LINEA, 2));
 
     const cx = MARGEN + 190;
-    const yInicio = cabezal(e, cx, yCuerpo + ALTO_CABECERA_TABLA + 18);
-    const yLimite = yFinCuerpo - MARGEN_FONDO;
-    const sobrante = (yLimite - altoBajoSarta) - yInicio - altos.reduce((a, b) => a + b, 0);
+    // El cabezal va sólo arriba de todo; en las otras hojas la sarta y el casing entran por el borde.
+    const yInicio = primera ? cabezal(e, cx, yCuerpo + ALTO_CABECERA_TABLA + 18) : yCuerpo + ALTO_CABECERA_TABLA;
+    const yLimite = yFinCuerpo - margenFondo;
+    const sobrante = (yLimite - altoBajoSarta) - yInicio - suma(altos);
     const pesos = items.map(c => c.r.TipoDibujo === 'Tubing' ? 1 + Math.log10(1 + Math.max(Number(c.r.LargoM) || 0, 0)) : 0);
-    const sumaPesos = pesos.reduce((a, b) => a + b, 0);
+    const sumaPesos = suma(pesos);
     if (sobrante > 0 && sumaPesos > 0) for (let i = 0; i < altos.length; i++) altos[i] += sobrante * pesos[i] / sumaPesos;
 
     const tramos = [];
@@ -454,39 +555,49 @@ const Esquema = (() => {
     items.forEach((c, i) => { tramos.push([yi, yi + altos[i], c.tope, c.base]); yi += altos[i]; });
     if (punzadosAbajo) tramos.push([yi, yi + altoBajoSarta - 20, profFinal, fondo + 2]);
     const AY = prof => profundidadAY(tramos, prof, yInicio);
+    // Profundidades que se ven en esta hoja.
+    const profDesde = primera || !items.length ? -Infinity : items[0].tope, profHasta = ultima ? Infinity : profFinal;
+    const enHoja = prof => prof >= profDesde && prof < profHasta;
 
-    casingPorTramos(e, d.casing || [], cx, yInicio - 4, yFinCuerpo - 18, AY);
-    if (d.pbd !== null && d.pbd !== undefined && tramos.length) {
+    const yCasing = primera ? yInicio - 4 : yInicio, yFinCasing = ultima ? yFinCuerpo - 18 : yFinCuerpo;
+    const etiquetasCasing = casingPorTramos(e, d.casing || [], cx, yCasing, yFinCasing, AY, profDesde, profHasta);
+    if (d.pbd !== null && d.pbd !== undefined && tramos.length && enHoja(d.pbd)) {
       const yp = Math.min(AY(d.pbd), yFinCuerpo - 24);
       e.linea(cx - MEDIO_CASING + 5, yp, cx + MEDIO_CASING - 5, yp, trazo(hex('4B4F55'), 3));
       for (let xx = cx - MEDIO_CASING + 10; xx < cx + MEDIO_CASING - 10; xx += 14) e.linea(xx, yp, xx - 8, yp + 9, trazo(hex('4B4F55'), 1.5));
       const cafe = hex('6D4C41');
       e.texto(MARGEN + 6, yp - 3, 'PBD', 13, cafe, true);
       e.texto(MARGEN + 6, yp + 12, formatear(d.pbd, 1) + ' m', 12, cafe, true);
-      if (d.pbd < profFinal) e.texto(MARGEN + 6, yp + 27, '¡sarta más abajo!', 11, ROJO_PUNZADO, true);
+      if (d.pbd < todos[todos.length - 1].base) e.texto(MARGEN + 6, yp + 27, '¡sarta más abajo!', 11, ROJO_PUNZADO, true);
     }
 
-    const dibujar = formas(e);
+    const forma = formas(e);
     const anclas = [];
     items.forEach((c, i) => {
       const yItem = tramos[i][0];
-      const cupla = i > 0 && esTubular(items[i - 1].r.TipoDibujo) && !esTubular(c.r.TipoDibujo);
-      dibujar(c.r, cx, yItem, altos[i], cupla, colorDeItem(c));
+      const cupla = desde + i > 0 && esTubular(todos[desde + i - 1].r.TipoDibujo) && !esTubular(c.r.TipoDibujo);
+      forma(c.r, cx, yItem, altos[i], cupla, colorDeItem(c));
       const yAncla = c.r.TipoDibujo === 'Tubing' ? yItem + altos[i] * 0.45 : yItem + altos[i] * (cupla ? 0.55 : 0.5);
       anclas.push([c.numero, cx + medioAncho(c.r.TipoDibujo) + 4, yAncla]);
     });
 
-    punzadosF(e, punzados, AY, cx);
+    punzadosF(e, punzados.filter(p => p.BaseM > profDesde && p.TopeM < profHasta || enHoja(p.TopeM)), AY, cx,
+      hoja ? { y0: yCasing, y1: yFinCasing, etiquetas: etiquetasCasing } : null);
     globos(e, anclas, MARGEN + ANCHO_COL_ESQUEMA - 38, yFinCuerpo - 24);
     e.texto(MARGEN, yFinCuerpo + 34, 'Esquema ilustrativo, no a escala.', 18, GRIS_TEXTO);
-    e.alto = yFinCuerpo + 56;
+    if (hoja && hoja.de > 1) e.texto(ANCHO - MARGEN, yFinCuerpo + 34, 'Hoja ' + hoja.numero + ' de ' + hoja.de + ' del esquema', 18, GRIS_TEXTO, false, 'end');
+    e.alto = yFinCuerpo + ALTO_NOTA_PIE;
     return { ancho: e.ancho, alto: e.alto, svg: svg(e) };
   }
+
+  /** De la segunda hoja en adelante, sólo el título y el pozo. */
+  const encabezadoOtraHoja = (e, d, y, numero, de) =>
+    encabezado(e, { titulo: (d.titulo || TITULO) + '  (hoja ' + numero + ' de ' + de + ')', encabezado: (d.encabezado || []).slice(0, 1) }, y);
 
   function encabezado(e, d, y) {
     const anchoUtil = ANCHO - 2 * MARGEN, borde = trazo(LINEA, 2);
     e.rect(MARGEN, y, anchoUtil, ALTO_TITULO, SALMON, borde);
-    e.texto(ANCHO / 2, y + ALTO_TITULO / 2 + 11, d.titulo || 'TEXPROIL  —  Diseño Instalación Final', 31, NEGRO, true, 'middle');
+    e.texto(ANCHO / 2, y + ALTO_TITULO / 2 + 11, d.titulo || TITULO, 31, NEGRO, true, 'middle');
     y += ALTO_TITULO;
     (d.encabezado || []).forEach(([etiqueta, valor]) => {
       const lineas = cortar(valor, 20, anchoUtil - ANCHO_ETIQUETA_ENC - 28);
@@ -500,7 +611,7 @@ const Esquema = (() => {
     return y;
   }
 
-  function tabla(e, cols, x0, y0, yFin, renglones, largoBha, lineasPunzados, altoNotaPunzados) {
+  function tabla(e, cols, x0, y0, yFin, renglones, largoBha, lineasPunzados, altoNotaPunzados, continua) {
     const fino = trazo(LINEA, 1), grueso = trazo(LINEA, 2);
     const anchoTabla = cols.reduce((a, c) => a + c[1], 0);
     let x = x0;
@@ -531,6 +642,11 @@ const Esquema = (() => {
       y += r.alto;
     });
     while (y + 1 < yPie) { const alto = Math.min(ALTO_RENGLON_VACIO, yPie - y); renglon(e, cols, x0, y, alto, fino, null); y += alto; }
+    if (continua) {
+      e.rect(x0, yPie, anchoTabla, ALTO_PIE, GRIS_CLARO, grueso);
+      e.texto(x0 + anchoTabla / 2, yPie + ALTO_PIE / 2 + 7, continua, 19, hex('595959'), false, 'middle', true);
+      return;
+    }
     const anchoEtiqueta = cols.slice(0, 5).reduce((a, c) => a + c[1], 0);
     e.rect(x0, yPie, anchoEtiqueta, ALTO_PIE, GRIS_CLARO, grueso);
     e.texto(x0 + 14, yPie + ALTO_PIE / 2 + 7, 'Largo total BHA (sin tubería)', 20, NEGRO, true);
@@ -561,12 +677,12 @@ const Esquema = (() => {
     return y + 82;
   }
 
-  function casingSimple(e, cx, y0, y1) {
+  function casingSimple(e, cx, y0, y1, zapato) {
     const relleno = cilindro(hex('6C7178'), hex('C9CDD2')), borde = trazo(hex('4B4F55'), 1);
     [-1, 1].forEach(lado => {
       const xc = cx + lado * MEDIO_CASING;
       e.rect(xc - 4.5, y0, 9, y1 - y0, relleno, borde);
-      e.poligono([[xc - 4.5, y1], [xc + 4.5, y1], [xc + lado * 10, y1 + 12], [xc - lado * 6, y1 + 12]], true, hex('6C7178'), borde);
+      if (zapato) e.poligono([[xc - 4.5, y1], [xc + 4.5, y1], [xc + lado * 10, y1 + 12], [xc - lado * 6, y1 + 12]], true, hex('6C7178'), borde);
     });
   }
 
@@ -582,37 +698,50 @@ const Esquema = (() => {
     return tramos[tramos.length - 1][1];
   }
 
-  function casingPorTramos(e, casing, cx, yIni, yFin, ay) {
+  /** Devuelve dónde quedaron las etiquetas de los tramos (para no pisarlas con los punzados). */
+  function casingPorTramos(e, casing, cx, yIni, yFin, ay, profDesde, profHasta) {
     const lista = casing.filter(c => c.Pulgadas !== null && c.Pulgadas !== undefined).sort((a, b) => a.DesdeM - b.DesdeM);
-    if (!lista.length) { casingSimple(e, cx, yIni, yFin); return; }
+    if (!lista.length) { casingSimple(e, cx, yIni, yFin, profHasta === Infinity); return []; }
     const ods = Array.from(new Set(lista.map(c => c.Pulgadas))).sort((a, b) => b - a);
     const relleno = cilindro(hex('6C7178'), hex('C9CDD2')), borde = trazo(hex('4B4F55'), 1);
     let ultimaEtiqueta = -Infinity;
+    const etiquetas = [];
     lista.forEach(t => {
       const medio = Math.max(76, MEDIO_CASING - 14 * ods.indexOf(t.Pulgadas));
-      const y0 = t.DesdeM <= 0.5 ? yIni : Math.max(yIni, ay(t.DesdeM));
-      const y1 = t.HastaM >= 99999 || t.HastaM <= t.DesdeM ? yFin : Math.min(yFin, ay(t.HastaM));
+      const hastaElFondo = t.HastaM >= 99999 || t.HastaM <= t.DesdeM;
+      // Los tramos que no llegan a esta hoja no van; el que sigue en la próxima baja hasta el borde, sin zapato.
+      if (t.DesdeM >= profHasta || !hastaElFondo && t.HastaM <= profDesde) return;
+      const sigue = profHasta !== Infinity && (hastaElFondo || t.HastaM > profHasta);
+      const y0 = t.DesdeM <= 0.5 || t.DesdeM <= profDesde ? yIni : Math.max(yIni, ay(t.DesdeM));
+      const y1 = hastaElFondo || sigue ? yFin : Math.min(yFin, ay(t.HastaM));
       if (y1 - y0 < 4) return;
       [-1, 1].forEach(lado => {
         const xc = cx + lado * medio;
         e.rect(xc - 4.5, y0, 9, y1 - y0, relleno, borde);
-        e.poligono([[xc - 4.5, y1], [xc + 4.5, y1], [xc + lado * 10, y1 + 12], [xc - lado * 6, y1 + 12]], true, hex('6C7178'), borde);
+        if (!sigue) e.poligono([[xc - 4.5, y1], [xc + 4.5, y1], [xc + lado * 10, y1 + 12], [xc - lado * 6, y1 + 12]], true, hex('6C7178'), borde);
       });
       if (lista.length > 1) {
         const ye = Math.max(y0 + 14, ultimaEtiqueta + 15);
         const od = String(t.Od || '').trim();
         e.texto(MARGEN + 6, ye, (/["”]$/.test(od) ? od : od + '"') + ' ' + formatear(t.LibrajeLbPie) + '#', 11, GRIS_TEXTO, true);
         ultimaEtiqueta = ye;
+        etiquetas.push(ye);
       }
     });
+    return etiquetas;
   }
 
-  function punzadosF(e, punzados, AY, cx) {
+  /** hoja (sólo en las hojas) = desde y hasta dónde va el casing, para que nada se salga, y dónde están sus etiquetas, para no pisarlas. */
+  function punzadosF(e, punzados, AY, cx, hoja) {
     const disparo = trazo(ROJO_PUNZADO, 3);
     let ultimoTexto = -Infinity;
     punzados.forEach(p => {
       let y0 = AY(p.TopeM), y1 = AY(p.BaseM);
       if (y1 - y0 < 30) { const m = (y0 + y1) / 2; y0 = m - 15; y1 = m + 15; }
+      if (hoja) {
+        if (y0 < hoja.y0) { y1 = Math.max(y1, hoja.y0 + 30); y0 = hoja.y0; }
+        if (y1 > hoja.y1) { y0 = Math.min(y0, hoja.y1 - 30); y1 = hoja.y1; }
+      }
       [-1, 1].forEach(lado => {
         const xc = cx + lado * (MEDIO_CASING + 4.5);
         e.rect(lado < 0 ? xc - 24 : xc, y0, 24, y1 - y0, rgba(214, 39, 40, 40), null);
@@ -622,6 +751,11 @@ const Esquema = (() => {
       let yt = Math.max((y0 + y1) / 2 - 8, ultimoTexto + 16);
       const lineas = [[formatear(p.TopeM, 1), ROJO_PUNZADO], [formatear(p.BaseM, 1), ROJO_PUNZADO]];
       if (String(p.Capa || '').trim()) lineas.push([p.Capa, GRIS_TEXTO]);
+      if (hoja) {
+        const alto = (lineas.length - 1) * 15;
+        yt = Math.min(Math.max(yt, hoja.y0 + 14), hoja.y1 - 6 - alto);
+        hoja.etiquetas.forEach(ye => { if (ye > yt - 13 && ye < yt + alto + 13) yt = ye + 15 + alto > hoja.y1 - 6 ? ye - 15 - alto : ye + 15; });
+      }
       lineas.forEach(([txt, col]) => { e.texto(xt, yt, txt, 12, col, true); yt += 15; });
       ultimoTexto = yt;
     });
@@ -667,5 +801,5 @@ const Esquema = (() => {
   /** Largo de todo lo que no es tubing (los trozos sí suman). */
   const largoBha = renglones => Math.round(renglones.filter(r => r.TipoDibujo !== 'Tubing').reduce((a, r) => a + (Number(r.LargoM) || 0), 0) * 10000) / 10000;
 
-  return { generar: generar, calcular: calcular, png: png, formatear: formatear, esPacker: esPacker, largoBha: largoBha, colorDe: colorDe };
+  return { generar: generar, generarHojas: generarHojas, calcular: calcular, png: png, formatear: formatear, esPacker: esPacker, largoBha: largoBha, colorDe: colorDe };
 })();
